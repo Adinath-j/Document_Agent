@@ -6,6 +6,7 @@ import sqlite3
 from abc import ABC, abstractmethod
 from contextlib import contextmanager
 from datetime import date, datetime, timezone
+from decimal import Decimal
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 from uuid import uuid4
@@ -2174,39 +2175,30 @@ class SupabasePostgresRepository(DatabaseRepositoryInterface):
             self._is_connected = False
 
     def _ensure_tables(self) -> None:
-        """Ensure standard and legacy relation tables exist and default workspace is provisioned."""
+        """Ensure PostgreSQL tables, ownership columns, and indexes exist idempotently."""
         if not self._is_connected or not self._engine:
             return
         try:
             with self._engine.begin() as conn:
+                conn.execute(text(POSTGRES_SCHEMA_SQL))
                 conn.execute(
                     text(
                         """
-                        CREATE TABLE IF NOT EXISTS workspaces (
-                            workspace_id VARCHAR(64) PRIMARY KEY,
-                            name VARCHAR(255) NOT NULL,
-                            description TEXT,
-                            created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
-                            updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+                        ALTER TABLE workspaces ADD COLUMN IF NOT EXISTS user_id VARCHAR(64);
+                        ALTER TABLE research_sessions ADD COLUMN IF NOT EXISTS user_id VARCHAR(64);
+                        ALTER TABLE research_sessions ADD COLUMN IF NOT EXISTS metadata JSONB DEFAULT '{}'::jsonb;
+                        ALTER TABLE ai_documents ADD COLUMN IF NOT EXISTS user_id VARCHAR(64);
+                        ALTER TABLE ai_documents DROP CONSTRAINT IF EXISTS ai_documents_sha256_key;
+                        ALTER TABLE documents DROP CONSTRAINT IF EXISTS documents_sha256_key;
+                        CREATE INDEX IF NOT EXISTS idx_ai_documents_user ON ai_documents(user_id);
+                        CREATE UNIQUE INDEX IF NOT EXISTS idx_ai_documents_user_sha256 ON ai_documents(user_id, sha256);
+                        CREATE TABLE IF NOT EXISTS ai_saved_reports (
+                            report_id VARCHAR(64) PRIMARY KEY,
+                            user_id VARCHAR(64) NOT NULL,
+                            generated_at VARCHAR(64) NOT NULL,
+                            report_json JSONB NOT NULL
                         );
-                        CREATE TABLE IF NOT EXISTS research_sessions (
-                            session_id VARCHAR(64) PRIMARY KEY,
-                            workspace_id VARCHAR(64) REFERENCES workspaces(workspace_id) ON DELETE CASCADE,
-                            title VARCHAR(255) NOT NULL,
-                            description TEXT,
-                            status VARCHAR(32) DEFAULT 'ACTIVE',
-                            created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
-                            updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
-                        );
-                        CREATE TABLE IF NOT EXISTS session_documents (
-                            session_id VARCHAR(64) REFERENCES research_sessions(session_id) ON DELETE CASCADE,
-                            document_id VARCHAR(64) REFERENCES ai_documents(document_id) ON DELETE CASCADE,
-                            added_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
-                            PRIMARY KEY (session_id, document_id)
-                        );
-                        INSERT INTO workspaces (workspace_id, name, description)
-                        VALUES ('default-workspace', 'Default Workspace', 'System preloaded workspace')
-                        ON CONFLICT (workspace_id) DO NOTHING;
+                        CREATE INDEX IF NOT EXISTS idx_saved_reports_user ON ai_saved_reports(user_id);
                         """
                     )
                 )
@@ -2261,12 +2253,68 @@ class SupabasePostgresRepository(DatabaseRepositoryInterface):
         for k, v in list(item.items()):
             if isinstance(v, (datetime, date)):
                 item[k] = v.isoformat()
-        if "metadata" in item and isinstance(item["metadata"], str):
-            try:
-                item["metadata"] = json.loads(item["metadata"])
-            except Exception:
+        if "metadata" in item:
+            if isinstance(item["metadata"], str):
+                try:
+                    item["metadata"] = json.loads(item["metadata"])
+                except Exception:
+                    item["metadata"] = {}
+            elif item["metadata"] is None:
                 item["metadata"] = {}
         return item
+
+    def get_or_create_default_workspace(self, user_id: str) -> Dict[str, Any]:
+        """Provision or retrieve the caller's personal default workspace."""
+        if self._is_connected and self._engine:
+            workspace_id = f"default-{user_id}"
+            with self._engine.begin() as conn:
+                conn.execute(
+                    text(
+                        """
+                        INSERT INTO workspaces (workspace_id, user_id, name, description, created_at, updated_at)
+                        VALUES (:ws_id, :user_id, 'Default Workspace', 'Personal research workspace', NOW(), NOW())
+                        ON CONFLICT (workspace_id) DO NOTHING
+                        """
+                    ),
+                    {"ws_id": workspace_id, "user_id": user_id},
+                )
+            workspace = self.get_user_workspace(workspace_id=workspace_id, user_id=user_id)
+            if workspace is None:
+                raise ValueError("Workspace ownership conflict")
+            return workspace
+        return self._fallback_repo.get_or_create_default_workspace(user_id)
+
+    def create_user_workspace(
+        self,
+        user_id: str,
+        name: str,
+        description: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Create a new workspace owned strictly by user_id."""
+        if self._is_connected and self._engine:
+            ws_id = uuid4().hex
+            now = utc_now_iso()
+            with self._engine.begin() as conn:
+                conn.execute(
+                    text(
+                        """
+                        INSERT INTO workspaces (workspace_id, user_id, name, description, created_at, updated_at)
+                        VALUES (:ws_id, :user_id, :name, :description, NOW(), NOW())
+                        """
+                    ),
+                    {"ws_id": ws_id, "user_id": user_id, "name": name, "description": description},
+                )
+            return {
+                "workspace_id": ws_id,
+                "user_id": user_id,
+                "name": name,
+                "description": description,
+                "created_at": now,
+                "updated_at": now,
+                "session_count": 0,
+                "document_count": 0,
+            }
+        return self._fallback_repo.create_user_workspace(user_id, name, description)
 
     def create_workspace(
         self,
@@ -2354,6 +2402,56 @@ class SupabasePostgresRepository(DatabaseRepositoryInterface):
             except Exception as e:
                 logger.debug("Postgres error in list_workspaces: %s", e)
         return self._fallback_repo.list_workspaces()
+
+    def get_user_workspace(self, workspace_id: str, user_id: str) -> Optional[Dict[str, Any]]:
+        """Retrieve a workspace only if owned by user_id."""
+        if self._is_connected and self._engine:
+            with self._engine.connect() as conn:
+                row = conn.execute(
+                    text("SELECT * FROM workspaces WHERE workspace_id = :ws_id AND user_id = :user_id"),
+                    {"ws_id": workspace_id, "user_id": user_id},
+                ).mappings().first()
+                if not row:
+                    return None
+                item = self._format_row(row)
+                s_count = conn.execute(
+                    text("SELECT COUNT(*) FROM research_sessions WHERE workspace_id = :ws_id AND user_id = :user_id"),
+                    {"ws_id": workspace_id, "user_id": user_id},
+                ).scalar() or 0
+                d_count = conn.execute(
+                    text("SELECT COUNT(*) FROM ai_documents WHERE workspace_id = :ws_id AND user_id = :user_id"),
+                    {"ws_id": workspace_id, "user_id": user_id},
+                ).scalar() or 0
+                item["session_count"] = int(s_count)
+                item["document_count"] = int(d_count)
+                return item
+        return self._fallback_repo.get_user_workspace(workspace_id, user_id)
+
+    def list_user_workspaces(self, user_id: str) -> List[Dict[str, Any]]:
+        """List all workspaces belonging to user_id."""
+        if self._is_connected and self._engine:
+            with self._engine.connect() as conn:
+                rows = conn.execute(
+                    text("SELECT * FROM workspaces WHERE user_id = :user_id ORDER BY created_at DESC"),
+                    {"user_id": user_id},
+                ).mappings().all()
+                results = []
+                for r in rows:
+                    item = self._format_row(r)
+                    ws_id = item["workspace_id"]
+                    s_count = conn.execute(
+                        text("SELECT COUNT(*) FROM research_sessions WHERE workspace_id = :ws_id AND user_id = :user_id"),
+                        {"ws_id": ws_id, "user_id": user_id},
+                    ).scalar() or 0
+                    d_count = conn.execute(
+                        text("SELECT COUNT(*) FROM ai_documents WHERE workspace_id = :ws_id AND user_id = :user_id"),
+                        {"ws_id": ws_id, "user_id": user_id},
+                    ).scalar() or 0
+                    item["session_count"] = int(s_count)
+                    item["document_count"] = int(d_count)
+                    results.append(item)
+                return results
+        return self._fallback_repo.list_user_workspaces(user_id)
 
     def create_session(
         self,
@@ -2444,6 +2542,326 @@ class SupabasePostgresRepository(DatabaseRepositoryInterface):
                 logger.debug("Postgres error in list_sessions: %s", e)
         return self._fallback_repo.list_sessions(workspace_id)
 
+    def create_user_session(
+        self,
+        workspace_id: str,
+        user_id: str,
+        title: str,
+        description: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Create a research session inside an owned workspace."""
+        if self._is_connected and self._engine:
+            session_id = uuid4().hex
+            now = utc_now_iso()
+            with self._engine.begin() as conn:
+                workspace = conn.execute(
+                    text("SELECT 1 FROM workspaces WHERE workspace_id = :ws_id AND user_id = :user_id"),
+                    {"ws_id": workspace_id, "user_id": user_id},
+                ).first()
+                if not workspace:
+                    raise ValueError("Workspace not found")
+                conn.execute(
+                    text(
+                        """
+                        INSERT INTO research_sessions (
+                            session_id, workspace_id, user_id, title, description,
+                            status, metadata, created_at, updated_at
+                        )
+                        VALUES (:s_id, :ws_id, :user_id, :title, :description, 'ACTIVE', '{}'::jsonb, NOW(), NOW())
+                        """
+                    ),
+                    {
+                        "s_id": session_id,
+                        "ws_id": workspace_id,
+                        "user_id": user_id,
+                        "title": title,
+                        "description": description,
+                    },
+                )
+            return {
+                "session_id": session_id,
+                "workspace_id": workspace_id,
+                "user_id": user_id,
+                "title": title,
+                "description": description,
+                "status": "ACTIVE",
+                "created_at": now,
+                "updated_at": now,
+                "document_ids": [],
+            }
+        return self._fallback_repo.create_user_session(workspace_id, user_id, title, description)
+
+    def get_user_session(self, session_id: str, user_id: str) -> Optional[Dict[str, Any]]:
+        """Retrieve a session and its owned document links only if owned by user_id."""
+        if self._is_connected and self._engine:
+            with self._engine.connect() as conn:
+                row = conn.execute(
+                    text(
+                        """
+                        SELECT s.*
+                        FROM research_sessions s
+                        JOIN workspaces w ON s.workspace_id = w.workspace_id
+                        WHERE s.session_id = :s_id
+                          AND s.user_id = :user_id
+                          AND w.user_id = :user_id
+                        """
+                    ),
+                    {"s_id": session_id, "user_id": user_id},
+                ).mappings().first()
+                if not row:
+                    return None
+                item = self._format_row(row)
+                doc_rows = conn.execute(
+                    text(
+                        """
+                        SELECT sd.document_id
+                        FROM session_documents sd
+                        JOIN ai_documents d ON sd.document_id = d.document_id
+                        WHERE sd.session_id = :s_id AND d.user_id = :user_id
+                        """
+                    ),
+                    {"s_id": session_id, "user_id": user_id},
+                ).scalars().all()
+                item["document_ids"] = list(doc_rows)
+                if not isinstance(item.get("metadata"), dict):
+                    item["metadata"] = {}
+                return item
+        return self._fallback_repo.get_user_session(session_id, user_id)
+
+    def update_user_session_metadata(self, session_id: str, user_id: str, metadata: dict) -> bool:
+        """Update permitted metadata keys on an owned research session."""
+        if self._is_connected and self._engine:
+            allowed_fields = {"company", "researchType", "objective"}
+            clean_metadata = {
+                key: value
+                for key, value in metadata.items()
+                if key in allowed_fields and isinstance(value, str)
+            }
+            with self._engine.begin() as conn:
+                res = conn.execute(
+                    text(
+                        """
+                        UPDATE research_sessions
+                        SET metadata = CAST(:metadata AS jsonb),
+                            updated_at = NOW()
+                        WHERE session_id = :s_id
+                          AND user_id = :user_id
+                          AND workspace_id IN (
+                              SELECT workspace_id FROM workspaces WHERE user_id = :user_id
+                          )
+                        """
+                    ),
+                    {
+                        "metadata": json.dumps(clean_metadata),
+                        "s_id": session_id,
+                        "user_id": user_id,
+                    },
+                )
+                return res.rowcount == 1
+        return self._fallback_repo.update_user_session_metadata(session_id, user_id, metadata)
+
+    def duplicate_user_session(self, session_id: str, user_id: str) -> Optional[Dict[str, Any]]:
+        """Duplicate an owned session and its owned workspace documents."""
+        if self._is_connected and self._engine:
+            new_id = uuid4().hex
+            with self._engine.begin() as conn:
+                source = conn.execute(
+                    text(
+                        """
+                        SELECT s.*
+                        FROM research_sessions s
+                        JOIN workspaces w ON s.workspace_id = w.workspace_id
+                        WHERE s.session_id = :s_id
+                          AND s.user_id = :user_id
+                          AND w.user_id = :user_id
+                        """
+                    ),
+                    {"s_id": session_id, "user_id": user_id},
+                ).mappings().first()
+                if not source:
+                    return None
+
+                src = self._format_row(source)
+                meta_json = json.dumps(src.get("metadata") or {})
+                conn.execute(
+                    text(
+                        """
+                        INSERT INTO research_sessions (
+                            session_id, workspace_id, user_id, title,
+                            description, status, metadata, created_at, updated_at
+                        )
+                        VALUES (
+                            :new_id, :ws_id, :user_id, :title,
+                            :description, 'ACTIVE', CAST(:metadata AS jsonb), NOW(), NOW()
+                        )
+                        """
+                    ),
+                    {
+                        "new_id": new_id,
+                        "ws_id": src["workspace_id"],
+                        "user_id": user_id,
+                        "title": (src["title"] or "")[:248] + " (Copy)",
+                        "description": src.get("description"),
+                        "metadata": meta_json,
+                    },
+                )
+                conn.execute(
+                    text(
+                        """
+                        INSERT INTO session_documents (session_id, document_id, added_at)
+                        SELECT :new_id, sd.document_id, NOW()
+                        FROM session_documents sd
+                        JOIN ai_documents d ON sd.document_id = d.document_id
+                        WHERE sd.session_id = :s_id
+                          AND d.user_id = :user_id
+                          AND d.workspace_id = :ws_id
+                        """
+                    ),
+                    {
+                        "new_id": new_id,
+                        "s_id": session_id,
+                        "user_id": user_id,
+                        "ws_id": src["workspace_id"],
+                    },
+                )
+            return self.get_user_session(new_id, user_id)
+        return self._fallback_repo.duplicate_user_session(session_id, user_id)
+
+    def list_user_sessions(self, workspace_id: str, user_id: str) -> List[Dict[str, Any]]:
+        """List all sessions within an owned workspace for user_id."""
+        if self._is_connected and self._engine:
+            with self._engine.connect() as conn:
+                rows = conn.execute(
+                    text(
+                        """
+                        SELECT s.*
+                        FROM research_sessions s
+                        JOIN workspaces w ON s.workspace_id = w.workspace_id
+                        WHERE s.workspace_id = :ws_id
+                          AND s.user_id = :user_id
+                          AND w.user_id = :user_id
+                        ORDER BY s.created_at DESC
+                        """
+                    ),
+                    {"ws_id": workspace_id, "user_id": user_id},
+                ).mappings().all()
+                results = []
+                for r in rows:
+                    item = self._format_row(r)
+                    doc_rows = conn.execute(
+                        text(
+                            """
+                            SELECT sd.document_id
+                            FROM session_documents sd
+                            JOIN ai_documents d ON sd.document_id = d.document_id
+                            WHERE sd.session_id = :s_id AND d.user_id = :user_id
+                            """
+                        ),
+                        {"s_id": item["session_id"], "user_id": user_id},
+                    ).scalars().all()
+                    item["document_ids"] = list(doc_rows)
+                    if not isinstance(item.get("metadata"), dict):
+                        item["metadata"] = {}
+                    results.append(item)
+                return results
+        return self._fallback_repo.list_user_sessions(workspace_id, user_id)
+
+    def update_user_session(
+        self,
+        session_id: str,
+        user_id: str,
+        title: str,
+        description: str = "",
+    ) -> Optional[Dict[str, Any]]:
+        """Rename or update description of an owned research session."""
+        if self._is_connected and self._engine:
+            clean_title = title.strip()
+            if not clean_title:
+                raise ValueError("Session title is required.")
+            with self._engine.begin() as conn:
+                res = conn.execute(
+                    text(
+                        """
+                        UPDATE research_sessions
+                        SET title = :title, description = :description, updated_at = NOW()
+                        WHERE session_id = :s_id
+                          AND user_id = :user_id
+                          AND workspace_id IN (
+                              SELECT workspace_id FROM workspaces WHERE user_id = :user_id
+                          )
+                        """
+                    ),
+                    {
+                        "title": clean_title,
+                        "description": description,
+                        "s_id": session_id,
+                        "user_id": user_id,
+                    },
+                )
+                if res.rowcount == 0:
+                    return None
+            return self.get_user_session(session_id, user_id)
+        return self._fallback_repo.update_user_session(session_id, user_id, title, description)
+
+    def delete_user_session(self, session_id: str, user_id: str) -> bool:
+        """Delete an owned session and clear associated chat messages & session references."""
+        if self._is_connected and self._engine:
+            with self._engine.begin() as conn:
+                session = conn.execute(
+                    text(
+                        """
+                        SELECT s.session_id
+                        FROM research_sessions s
+                        JOIN workspaces w ON s.workspace_id = w.workspace_id
+                        WHERE s.session_id = :s_id
+                          AND s.user_id = :user_id
+                          AND w.user_id = :user_id
+                        """
+                    ),
+                    {"s_id": session_id, "user_id": user_id},
+                ).first()
+                if not session:
+                    return False
+
+                running = conn.execute(
+                    text(
+                        """
+                        SELECT 1 FROM ai_processing_jobs
+                        WHERE session_id = :s_id
+                          AND status IN ('QUEUED', 'PROCESSING', 'RUNNING')
+                        LIMIT 1
+                        """
+                    ),
+                    {"s_id": session_id},
+                ).first()
+                if running:
+                    raise ValueError("Cannot delete a session while processing.")
+
+                conn.execute(
+                    text("DELETE FROM ai_research_messages WHERE session_id = :s_id"),
+                    {"s_id": session_id},
+                )
+                conn.execute(
+                    text("DELETE FROM session_documents WHERE session_id = :s_id"),
+                    {"s_id": session_id},
+                )
+                for table in (
+                    "ai_documents",
+                    "ai_processing_jobs",
+                    "ai_red_flag_findings",
+                    "ai_agent_runs",
+                ):
+                    conn.execute(
+                        text(f"UPDATE {table} SET session_id = NULL WHERE session_id = :s_id"),
+                        {"s_id": session_id},
+                    )
+                conn.execute(
+                    text("DELETE FROM research_sessions WHERE session_id = :s_id AND user_id = :user_id"),
+                    {"s_id": session_id, "user_id": user_id},
+                )
+                return True
+        return self._fallback_repo.delete_user_session(session_id, user_id)
+
     
     def add_document_to_session(self, session_id: str, document_id: str) -> bool:
         if self._is_connected and self._engine:
@@ -2485,65 +2903,138 @@ class SupabasePostgresRepository(DatabaseRepositoryInterface):
         meta_json = json.dumps(doc_data.get("metadata", {}))
 
         if self._is_connected and self._engine:
-            try:
-                with self._engine.begin() as conn:
-                    conn.execute(
-                        text("DELETE FROM ai_documents WHERE sha256 = :sha AND document_id != :doc_id"),
-                        {"sha": doc_data["sha256"], "doc_id": document_id},
-                    )
-                    conn.execute(
+            if not user_id:
+                raise ValueError("Document owner is required")
+
+            with self._engine.begin() as conn:
+                workspace = conn.execute(
+                    text("SELECT 1 FROM workspaces WHERE workspace_id = :ws_id AND user_id = :user_id"),
+                    {"ws_id": workspace_id, "user_id": user_id},
+                ).first()
+                if not workspace:
+                    raise ValueError("Workspace not found")
+
+                if session_id:
+                    session = conn.execute(
                         text(
                             """
-                            INSERT INTO ai_documents (
-                                document_id, workspace_id, session_id, user_id, sha256,
-                                filename, stored_filename, storage_path, total_pages,
-                                total_characters, chunk_count, indexed, mime_type, metadata,
-                                created_at, updated_at
-                            )
-                            VALUES (
-                                :document_id, :workspace_id, :session_id, :user_id, :sha256,
-                                :filename, :stored_filename, :storage_path, :total_pages,
-                                :total_characters, :chunk_count, :indexed, :mime_type, CAST(:metadata AS jsonb),
-                                NOW(), NOW()
-                            )
-                            ON CONFLICT (document_id) DO UPDATE SET
-                                workspace_id = EXCLUDED.workspace_id,
-                                session_id = EXCLUDED.session_id,
-                                user_id = EXCLUDED.user_id,
-                                sha256 = EXCLUDED.sha256,
-                                filename = EXCLUDED.filename,
-                                stored_filename = EXCLUDED.stored_filename,
-                                storage_path = EXCLUDED.storage_path,
-                                total_pages = EXCLUDED.total_pages,
-                                total_characters = EXCLUDED.total_characters,
-                                chunk_count = EXCLUDED.chunk_count,
-                                indexed = EXCLUDED.indexed,
-                                mime_type = EXCLUDED.mime_type,
-                                metadata = EXCLUDED.metadata,
-                                updated_at = NOW()
+                            SELECT 1 FROM research_sessions
+                            WHERE session_id = :s_id
+                              AND workspace_id = :ws_id
+                              AND user_id = :user_id
                             """
                         ),
-                        {
-                            "document_id": document_id,
-                            "workspace_id": workspace_id,
-                            "session_id": session_id,
-                            "user_id": user_id,
-                            "sha256": doc_data["sha256"],
-                            "filename": doc_data["filename"],
-                            "stored_filename": doc_data["stored_filename"],
-                            "storage_path": doc_data.get("storage_path", ""),
-                            "total_pages": doc_data.get("total_pages", 0),
-                            "total_characters": doc_data.get("total_characters", 0),
-                            "chunk_count": doc_data.get("chunk_count", 0),
-                            "indexed": doc_data.get("indexed", 0),
-                            "mime_type": doc_data.get("mime_type", "application/pdf"),
-                            "metadata": meta_json,
-                        },
-                    )
-                self._fallback_repo.create_document(doc_data)
-                return self.get_document_by_id(document_id) or doc_data
-            except Exception as e:
-                logger.warning("Postgres error in create_document: %s", e)
+                        {"s_id": session_id, "ws_id": workspace_id, "user_id": user_id},
+                    ).first()
+                    if not session:
+                        raise ValueError("Session not found")
+
+                existing_owner = conn.execute(
+                    text("SELECT user_id, workspace_id FROM ai_documents WHERE document_id = :doc_id"),
+                    {"doc_id": document_id},
+                ).mappings().first()
+                if existing_owner and (
+                    existing_owner["user_id"] != user_id
+                    or existing_owner["workspace_id"] != workspace_id
+                ):
+                    raise ValueError("Document ownership conflict")
+
+                legacy = conn.execute(
+                    text("SELECT 1 FROM documents WHERE document_id = :doc_id"),
+                    {"doc_id": document_id},
+                ).first()
+                if legacy and not existing_owner:
+                    raise ValueError("Legacy document ownership conflict")
+
+                duplicate = conn.execute(
+                    text("SELECT document_id FROM ai_documents WHERE sha256 = :sha AND user_id = :user_id"),
+                    {"sha": doc_data["sha256"], "user_id": user_id},
+                ).mappings().first()
+                if duplicate and duplicate["document_id"] != document_id:
+                    raise ValueError("Document already exists for this user")
+
+                params = {
+                    "document_id": document_id,
+                    "workspace_id": workspace_id,
+                    "session_id": session_id,
+                    "user_id": user_id,
+                    "sha256": doc_data["sha256"],
+                    "filename": doc_data["filename"],
+                    "stored_filename": doc_data["stored_filename"],
+                    "storage_path": doc_data.get("storage_path", ""),
+                    "total_pages": doc_data.get("total_pages", 0),
+                    "total_characters": doc_data.get("total_characters", 0),
+                    "chunk_count": doc_data.get("chunk_count", 0),
+                    "indexed": doc_data.get("indexed", 0),
+                    "mime_type": doc_data.get("mime_type", "application/pdf"),
+                    "metadata": meta_json,
+                }
+
+                conn.execute(
+                    text(
+                        """
+                        INSERT INTO ai_documents (
+                            document_id, workspace_id, session_id, user_id, sha256,
+                            filename, stored_filename, storage_path, total_pages,
+                            total_characters, chunk_count, indexed, mime_type, metadata,
+                            created_at, updated_at
+                        )
+                        VALUES (
+                            :document_id, :workspace_id, :session_id, :user_id, :sha256,
+                            :filename, :stored_filename, :storage_path, :total_pages,
+                            :total_characters, :chunk_count, :indexed, :mime_type, CAST(:metadata AS jsonb),
+                            NOW(), NOW()
+                        )
+                        ON CONFLICT (document_id) DO UPDATE SET
+                            workspace_id = EXCLUDED.workspace_id,
+                            session_id = EXCLUDED.session_id,
+                            user_id = EXCLUDED.user_id,
+                            sha256 = EXCLUDED.sha256,
+                            filename = EXCLUDED.filename,
+                            stored_filename = EXCLUDED.stored_filename,
+                            storage_path = EXCLUDED.storage_path,
+                            total_pages = EXCLUDED.total_pages,
+                            total_characters = EXCLUDED.total_characters,
+                            chunk_count = EXCLUDED.chunk_count,
+                            indexed = EXCLUDED.indexed,
+                            mime_type = EXCLUDED.mime_type,
+                            metadata = EXCLUDED.metadata,
+                            updated_at = NOW()
+                        """
+                    ),
+                    params,
+                )
+                conn.execute(
+                    text(
+                        """
+                        INSERT INTO documents (
+                            document_id, workspace_id, sha256, filename, stored_filename,
+                            storage_path, total_pages, total_characters, chunk_count,
+                            indexed, mime_type, metadata, created_at, updated_at
+                        )
+                        VALUES (
+                            :document_id, :workspace_id, :sha256, :filename, :stored_filename,
+                            :storage_path, :total_pages, :total_characters, :chunk_count,
+                            :indexed, :mime_type, CAST(:metadata AS jsonb), NOW(), NOW()
+                        )
+                        ON CONFLICT (document_id) DO UPDATE SET
+                            workspace_id = EXCLUDED.workspace_id,
+                            sha256 = EXCLUDED.sha256,
+                            filename = EXCLUDED.filename,
+                            stored_filename = EXCLUDED.stored_filename,
+                            storage_path = EXCLUDED.storage_path,
+                            total_pages = EXCLUDED.total_pages,
+                            total_characters = EXCLUDED.total_characters,
+                            chunk_count = EXCLUDED.chunk_count,
+                            indexed = EXCLUDED.indexed,
+                            mime_type = EXCLUDED.mime_type,
+                            metadata = EXCLUDED.metadata,
+                            updated_at = NOW()
+                        """
+                    ),
+                    params,
+                )
+            return self.get_document_by_id(document_id) or doc_data
         return self._fallback_repo.create_document(doc_data)
 
     def get_document_by_sha256(self, sha256_hash: str) -> Optional[Dict[str, Any]]:
@@ -2560,7 +3051,28 @@ class SupabasePostgresRepository(DatabaseRepositoryInterface):
                 logger.debug("Postgres error in get_document_by_sha256: %s", e)
         return self._fallback_repo.get_document_by_sha256(sha256_hash)
 
-    
+    def get_user_document_by_sha256(self, sha256_hash: str, user_id: str) -> Optional[Dict[str, Any]]:
+        """Retrieve a document by SHA-256 only if owned by user_id in an owned workspace."""
+        if self._is_connected and self._engine:
+            with self._engine.connect() as conn:
+                row = conn.execute(
+                    text(
+                        """
+                        SELECT d.*
+                        FROM ai_documents d
+                        JOIN workspaces w ON d.workspace_id = w.workspace_id
+                        WHERE d.sha256 = :sha
+                          AND d.user_id = :user_id
+                          AND w.user_id = :user_id
+                        """
+                    ),
+                    {"sha": sha256_hash, "user_id": user_id},
+                ).mappings().first()
+                if not row:
+                    return None
+                return self._format_row(row)
+        return self._fallback_repo.get_user_document_by_sha256(sha256_hash, user_id)
+
     def get_document_by_id(self, document_id: str) -> Optional[Dict[str, Any]]:
         if self._is_connected and self._engine:
             try:
@@ -2575,16 +3087,78 @@ class SupabasePostgresRepository(DatabaseRepositoryInterface):
                 logger.debug("Postgres error in get_document_by_id: %s", e)
         return self._fallback_repo.get_document_by_id(document_id)
 
+    def get_user_document(self, document_id: str, user_id: str) -> Optional[Dict[str, Any]]:
+        """Retrieve a document only if owned by user_id and belonging to an owned workspace."""
+        if self._is_connected and self._engine:
+            with self._engine.connect() as conn:
+                row = conn.execute(
+                    text(
+                        """
+                        SELECT d.*
+                        FROM ai_documents d
+                        JOIN workspaces w ON d.workspace_id = w.workspace_id
+                        WHERE d.document_id = :doc_id
+                          AND d.user_id = :user_id
+                          AND w.user_id = :user_id
+                        """
+                    ),
+                    {"doc_id": document_id, "user_id": user_id},
+                ).mappings().first()
+                if not row:
+                    return None
+                return self._format_row(row)
+        return self._fallback_repo.get_user_document(document_id, user_id)
+
+    def delete_user_document(self, document_id: str, user_id: str) -> bool:
+        """Delete an owned document and all dependent relational records."""
+        if self._is_connected and self._engine:
+            with self._engine.begin() as conn:
+                owned = conn.execute(
+                    text(
+                        """
+                        SELECT d.document_id
+                        FROM ai_documents d
+                        JOIN workspaces w ON d.workspace_id = w.workspace_id
+                        WHERE d.document_id = :doc_id
+                          AND d.user_id = :user_id
+                          AND w.user_id = :user_id
+                        """
+                    ),
+                    {"doc_id": document_id, "user_id": user_id},
+                ).first()
+                if not owned:
+                    return False
+
+                for table in (
+                    "session_documents",
+                    "ai_metric_evidence",
+                    "ai_financial_metrics",
+                    "ai_red_flag_findings",
+                    "ai_agent_runs",
+                    "ai_processing_jobs",
+                    "documents",
+                    "ai_documents",
+                ):
+                    conn.execute(
+                        text(f"DELETE FROM {table} WHERE document_id = :doc_id"),
+                        {"doc_id": document_id},
+                    )
+                return True
+        return self._fallback_repo.delete_user_document(document_id, user_id)
+
     def delete_document(self, document_id: str) -> bool:
         if self._is_connected and self._engine:
             try:
                 with self._engine.begin() as conn:
                     conn.execute(
+                        text("DELETE FROM documents WHERE document_id = :doc_id"),
+                        {"doc_id": document_id},
+                    )
+                    res = conn.execute(
                         text("DELETE FROM ai_documents WHERE document_id = :doc_id"),
                         {"doc_id": document_id},
                     )
-                self._fallback_repo.delete_document(document_id)
-                return True
+                return (res.rowcount or 0) > 0
             except Exception as e:
                 logger.warning("Postgres error in delete_document: %s", e)
         return self._fallback_repo.delete_document(document_id)
@@ -2624,9 +3198,6 @@ class SupabasePostgresRepository(DatabaseRepositoryInterface):
                             "doc_id": document_id,
                         },
                     )
-                self._fallback_repo.update_document_indexed(
-                    document_id, indexed, chunk_count, total_pages, total_characters, metadata
-                )
                 return True
             except Exception as e:
                 logger.warning("Postgres error in update_document_indexed: %s", e)
@@ -2651,6 +3222,27 @@ class SupabasePostgresRepository(DatabaseRepositoryInterface):
             except Exception as e:
                 logger.debug("Postgres error in list_documents: %s", e)
         return self._fallback_repo.list_documents(workspace_id)
+
+    def list_user_documents(self, user_id: str, workspace_id: Optional[str] = None) -> List[Dict[str, Any]]:
+        """List all documents owned by user_id inside workspaces owned by user_id."""
+        if self._is_connected and self._engine:
+            query = """
+                SELECT d.*
+                FROM ai_documents d
+                JOIN workspaces w ON d.workspace_id = w.workspace_id
+                WHERE d.user_id = :user_id
+                  AND w.user_id = :user_id
+            """
+            params: Dict[str, Any] = {"user_id": user_id}
+            if workspace_id:
+                query += " AND d.workspace_id = :ws_id"
+                params["ws_id"] = workspace_id
+            query += " ORDER BY d.created_at DESC"
+
+            with self._engine.connect() as conn:
+                rows = conn.execute(text(query), params).mappings().all()
+                return [self._format_row(r) for r in rows]
+        return self._fallback_repo.list_user_documents(user_id, workspace_id)
 
     def create_processing_job(
         self,
@@ -2695,9 +3287,6 @@ class SupabasePostgresRepository(DatabaseRepositoryInterface):
                             "stage": current_stage,
                         },
                     )
-                self._fallback_repo.create_processing_job(
-                    document_id, workspace_id, session_id, status, current_stage
-                )
                 return {
                     "job_id": job_id,
                     "document_id": document_id,
@@ -2737,7 +3326,6 @@ class SupabasePostgresRepository(DatabaseRepositoryInterface):
                         ),
                         {"status": status, "stage": current_stage, "err": error_message, "job_id": job_id},
                     )
-                self._fallback_repo.update_processing_job(job_id, status, current_stage, error_message)
                 return True
             except Exception as e:
                 logger.warning("Postgres error in update_processing_job: %s", e)
@@ -2844,21 +3432,29 @@ class SupabasePostgresRepository(DatabaseRepositoryInterface):
                             {
                                 "m_id": m_id,
                                 "doc_id": document_id,
-                                "period": m.get("period_type", "ANNUAL"),
+                                "period": str(m.get("period_type", "ANNUAL") or "ANNUAL")[:32],
                                 "year": m.get("fiscal_year", 2024),
-                                "stmt": m.get("statement_type", "INCOME_STATEMENT"),
-                                "name": m.get("metric_name", "UNKNOWN"),
-                                "label": m.get("source_label"),
-                                "val": float(m.get("numeric_value", 0.0)),
-                                "curr": m.get("currency", "INR"),
-                                "unit": m.get("unit", "CRORES"),
+                                "stmt": str(m.get("statement_type", "INCOME_STATEMENT") or "INCOME_STATEMENT")[:64],
+                                "name": str(m.get("metric_name", "UNKNOWN") or "UNKNOWN")[:128],
+                                "label": (
+                                    str(m["source_label"])[:255]
+                                    if m.get("source_label") is not None
+                                    else None
+                                ),
+                                "val": Decimal(str(m.get("numeric_value", "0"))),
+                                "curr": str(m.get("currency", "INR") or "INR")[:16],
+                                "unit": str(m.get("unit", "CRORES") or "CRORES")[:32],
                                 "is_calc": bool(m.get("is_calculated", False)),
-                                "formula": m.get("formula"),
+                                "formula": (
+                                    str(m["formula"])[:255]
+                                    if m.get("formula") is not None
+                                    else None
+                                ),
                                 "is_cons": bool(m.get("is_consolidated", True)),
                             },
                         )
                         cit = m.get("citation")
-                        if cit and cit.get("page_number"):
+                        if cit and isinstance(cit, dict) and cit.get("page_number"):
                             conn.execute(
                                 text(
                                     """
@@ -2881,10 +3477,10 @@ class SupabasePostgresRepository(DatabaseRepositoryInterface):
                                 },
                             )
                         count += 1
-                self._fallback_repo.store_financial_metrics(document_id, metrics)
                 return count
             except Exception as e:
-                logger.warning("Postgres error in store_financial_metrics: %s", e)
+                logger.error("Postgres error in store_financial_metrics: %s", e)
+                raise
         return self._fallback_repo.store_financial_metrics(document_id, metrics)
 
     def get_financial_metrics(self, document_id: str) -> List[Dict[str, Any]]:
@@ -2962,21 +3558,21 @@ class SupabasePostgresRepository(DatabaseRepositoryInterface):
                                 "f_id": f.get("finding_id") or uuid4().hex,
                                 "doc_id": document_id,
                                 "s_id": session_id or f.get("session_id"),
-                                "cat": f.get("category", "OTHER"),
-                                "sev": f.get("severity", "MEDIUM"),
-                                "title": f.get("title", ""),
+                                "cat": str(f.get("category", "OTHER") or "OTHER")[:64],
+                                "sev": str(f.get("severity", "MEDIUM") or "MEDIUM")[:32],
+                                "title": str(f.get("title", "") or "")[:255],
                                 "desc": f.get("description", ""),
-                                "method": f.get("detection_method", "RULE_BASED"),
+                                "method": str(f.get("detection_method", "RULE_BASED") or "RULE_BASED")[:64],
                                 "evidence": f.get("supporting_evidence", ""),
                                 "page": f.get("source_page", 1),
                                 "review": bool(f.get("requires_review", True)),
                             },
                         )
                         count += 1
-                self._fallback_repo.store_red_flag_findings(document_id, findings, session_id)
                 return count
             except Exception as e:
-                logger.warning("Postgres error in store_red_flag_findings: %s", e)
+                logger.error("Postgres error in store_red_flag_findings: %s", e)
+                raise
         return self._fallback_repo.store_red_flag_findings(document_id, findings, session_id)
 
     def get_red_flag_findings(self, document_id: str) -> List[Dict[str, Any]]:
@@ -3049,9 +3645,6 @@ class SupabasePostgresRepository(DatabaseRepositoryInterface):
                             "is_finished": is_finished,
                         },
                     )
-                self._fallback_repo.record_agent_run(
-                    document_id, agent_name, status, session_id, input_payload, output_payload, error_message
-                )
                 return run_id
             except Exception as e:
                 logger.warning("Postgres error in record_agent_run: %s", e)

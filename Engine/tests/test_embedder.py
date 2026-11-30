@@ -7,11 +7,13 @@ from unittest.mock import MagicMock, patch
 import importlib.util
 
 from app.infrastructure.document_processing.embedder import (
+    GeminiEmbeddingProvider,
     HashingEmbeddingProvider,
     OpenAIEmbeddingProvider,
     SentenceTransformerEmbeddingProvider,
     generate_embeddings,
     get_embedding_dimension,
+    get_embedding_provider,
 )
 
 
@@ -75,6 +77,63 @@ class TestEmbeddingEngine(unittest.TestCase):
         results = openai_prov.generate_embeddings(["Sample chunk 1", "Sample chunk 2"])
         self.assertEqual(len(results), 2)
         self.assertEqual(len(results[0]), 1536)
+
+    @patch("httpx.Client.post")
+    def test_gemini_embedding_provider_and_key_isolation(self, mock_post):
+        from types import SimpleNamespace
+        import app.infrastructure.document_processing.embedder as emb_mod
+
+        mock_resp = MagicMock()
+        mock_resp.status_code = 200
+        mock_resp.json.return_value = {
+            "embeddings": [
+                {"values": [1.0] + [0.0] * 1535},
+                {"values": [0.0, 1.0] + [0.0] * 1534},
+            ]
+        }
+        mock_post.return_value = mock_resp
+
+        gem_prov = GeminiEmbeddingProvider(api_key="test-gem-key", dimension=1536)
+        vecs = gem_prov.generate_embeddings(["Revenue row", "Profit row"])
+        self.assertEqual(len(vecs), 2)
+        self.assertEqual(len(vecs[0]), 1536)
+        _, kwargs = mock_post.call_args
+        self.assertEqual(kwargs["headers"]["x-goog-api-key"], "test-gem-key")
+        self.assertEqual(kwargs["json"]["requests"][0]["outputDimensionality"], 1536)
+
+        orig_singleton = emb_mod._active_embedding_provider
+        try:
+            # Verify a Gemini LLM_API_KEY never leaks into OpenAI embeddings
+            emb_mod._active_embedding_provider = None
+            mixed_settings = SimpleNamespace(
+                embedding_provider="openai",
+                embedding_model="text-embedding-3-small",
+                embedding_dimension=1536,
+                llm_provider="gemini",
+                openai_api_key=None,
+                gemini_api_key="gem-key-only",
+                llm_api_key="gem-key-only",
+            )
+            with patch.object(emb_mod, "get_settings", return_value=mixed_settings):
+                prov = get_embedding_provider()
+                self.assertIsInstance(prov, HashingEmbeddingProvider)
+
+            emb_mod._active_embedding_provider = None
+            gem_settings = SimpleNamespace(
+                embedding_provider="gemini",
+                embedding_model="gemini-embedding-2",
+                embedding_dimension=1536,
+                llm_provider="gemini",
+                openai_api_key=None,
+                gemini_api_key="gem-key-only",
+                llm_api_key=None,
+            )
+            with patch.object(emb_mod, "get_settings", return_value=gem_settings):
+                prov2 = get_embedding_provider()
+                self.assertIsInstance(prov2, GeminiEmbeddingProvider)
+                self.assertEqual(prov2.model, "gemini-embedding-2")
+        finally:
+            emb_mod._active_embedding_provider = orig_singleton
 
 
 if __name__ == "__main__":

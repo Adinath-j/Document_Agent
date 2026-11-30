@@ -53,7 +53,13 @@ class OpenAIEmbeddingProvider(EmbeddingProviderInterface):
         base_url: str = "https://api.openai.com/v1",
     ):
         settings = get_settings()
-        self.api_key = api_key if api_key is not None else (settings.openai_api_key or settings.llm_api_key)
+        if api_key is not None:
+            self.api_key = api_key
+        else:
+            llm_prov = getattr(settings, "llm_provider", "openai").lower()
+            self.api_key = settings.openai_api_key or (
+                settings.llm_api_key if llm_prov == "openai" else None
+            )
         if not self.api_key:
             raise ValueError(
                 "OPENAI_API_KEY is required for OpenAI embedding generation. "
@@ -76,7 +82,7 @@ class OpenAIEmbeddingProvider(EmbeddingProviderInterface):
         # Filter and sanitize whitespace
         clean_texts = [t.strip() if t.strip() else "[EMPTY]" for t in texts]
         results: List[List[float]] = []
-        batch_size = 64
+        batch_size = 100
 
         headers = {
             "Authorization": f"Bearer {self.api_key}",
@@ -134,6 +140,122 @@ class OpenAIEmbeddingProvider(EmbeddingProviderInterface):
             if not success:
                 raise RuntimeError(
                     f"Failed to generate OpenAI embeddings after {max_retries} attempts: {last_err}"
+                )
+
+        return results
+
+
+class GeminiEmbeddingProvider(EmbeddingProviderInterface):
+    """Google Gemini Embeddings REST API Provider (gemini-embedding-2, configurable dimension)."""
+
+    DEFAULT_MODEL = "gemini-embedding-2"
+
+    def __init__(
+        self,
+        api_key: Optional[str] = None,
+        model: str = DEFAULT_MODEL,
+        dimension: int = 1536,
+    ):
+        settings = get_settings()
+        if api_key is not None:
+            self.api_key = api_key
+        else:
+            llm_prov = getattr(settings, "llm_provider", "openai").lower()
+            self.api_key = getattr(settings, "gemini_api_key", None) or (
+                settings.llm_api_key if llm_prov == "gemini" else None
+            )
+        if not self.api_key:
+            raise ValueError(
+                "GEMINI_API_KEY is required for Gemini embedding generation. "
+                "Provide GEMINI_API_KEY in .env or use EMBEDDING_PROVIDER=sentence-transformers / hashing."
+            )
+        self.model = model or self.DEFAULT_MODEL
+        self.dimension = dimension
+
+    def get_dimension(self) -> int:
+        return self.dimension
+
+    def get_model_name(self) -> str:
+        return self.model
+
+    @staticmethod
+    def _normalize(vec: List[float]) -> List[float]:
+        norm = math.sqrt(sum(float(v) * float(v) for v in vec))
+        if norm > 0:
+            return [float(v) / norm for v in vec]
+        return [float(v) for v in vec]
+
+    def generate_embeddings(self, texts: List[str]) -> List[List[float]]:
+        if not texts:
+            return []
+
+        clean_texts = [t.strip() if t.strip() else "[EMPTY]" for t in texts]
+        results: List[List[float]] = []
+        batch_size = 100
+        endpoint = (
+            f"https://generativelanguage.googleapis.com/v1beta/models/{self.model}:batchEmbedContents"
+        )
+        headers = {
+            "Content-Type": "application/json",
+            "x-goog-api-key": self.api_key,
+        }
+
+        for i in range(0, len(clean_texts), batch_size):
+            batch = clean_texts[i : i + batch_size]
+            payload = {
+                "requests": [
+                    {
+                        "model": f"models/{self.model}",
+                        "content": {"parts": [{"text": text}]},
+                        "outputDimensionality": self.dimension,
+                    }
+                    for text in batch
+                ]
+            }
+
+            max_retries = 3
+            backoff = 1.0
+            success = False
+            last_err: Optional[Exception] = None
+
+            for _ in range(max_retries):
+                try:
+                    with httpx.Client(timeout=45.0) as client:
+                        resp = client.post(endpoint, headers=headers, json=payload)
+                    if resp.status_code == 200:
+                        data = resp.json()
+                        items = data.get("embeddings") or []
+                        if len(items) != len(batch):
+                            raise RuntimeError(
+                                f"Gemini batchEmbedContents count mismatch: expected {len(batch)}, got {len(items)}"
+                            )
+                        for item in items:
+                            values = item.get("values") or []
+                            if len(values) != self.dimension:
+                                raise RuntimeError(
+                                    f"Gemini embedding dimension mismatch: expected {self.dimension}, got {len(values)}"
+                                )
+                            results.append(self._normalize(values))
+                        success = True
+                        break
+                    if resp.status_code in (429, 500, 502, 503, 504):
+                        time.sleep(backoff)
+                        backoff *= 2.0
+                        last_err = RuntimeError(
+                            f"Gemini Embeddings API transient error ({resp.status_code}): {resp.text}"
+                        )
+                        continue
+                    raise RuntimeError(
+                        f"Gemini Embeddings API error ({resp.status_code}): {resp.text}"
+                    )
+                except httpx.RequestError as exc:
+                    last_err = exc
+                    time.sleep(backoff)
+                    backoff *= 2.0
+
+            if not success:
+                raise RuntimeError(
+                    f"Failed to generate Gemini embeddings after {max_retries} attempts: {last_err}"
                 )
 
         return results
@@ -229,14 +351,32 @@ def get_embedding_provider() -> EmbeddingProviderInterface:
     if _active_embedding_provider is None:
         settings = get_settings()
         prov_type = getattr(settings, "embedding_provider", "openai").lower()
-        api_key = getattr(settings, "openai_api_key", None) or getattr(settings, "llm_api_key", None)
+        llm_prov = getattr(settings, "llm_provider", "openai").lower()
+        openai_key = getattr(settings, "openai_api_key", None) or (
+            getattr(settings, "llm_api_key", None) if llm_prov == "openai" else None
+        )
+        gemini_key = getattr(settings, "gemini_api_key", None) or (
+            getattr(settings, "llm_api_key", None) if llm_prov == "gemini" else None
+        )
+        emb_model = getattr(settings, "embedding_model", "")
+        emb_dim = getattr(settings, "embedding_dimension", 1536)
 
-        if (prov_type == "openai" or prov_type == "text-embedding-3-small") and api_key:
+        if (prov_type == "openai" or prov_type == "text-embedding-3-small") and openai_key:
             logger.info("Active Embedding Provider: OpenAI (text-embedding-3-small, 1536-dim)")
             _active_embedding_provider = OpenAIEmbeddingProvider(
-                api_key=api_key,
-                model=getattr(settings, "embedding_model", "text-embedding-3-small"),
-                dimension=getattr(settings, "embedding_dimension", 1536),
+                api_key=openai_key,
+                model=emb_model or "text-embedding-3-small",
+                dimension=emb_dim,
+            )
+        elif prov_type in ("gemini", "gemini-embedding-2", "gemini-embedding-001") and gemini_key:
+            resolved_model = (
+                emb_model if emb_model.lower().startswith("gemini") else GeminiEmbeddingProvider.DEFAULT_MODEL
+            )
+            logger.info("Active Embedding Provider: Gemini (%s, %d-dim)", resolved_model, emb_dim)
+            _active_embedding_provider = GeminiEmbeddingProvider(
+                api_key=gemini_key,
+                model=resolved_model,
+                dimension=emb_dim,
             )
         elif prov_type in ("hashing", "hash", "deterministic"):
             logger.info("Active Embedding Provider: local deterministic hashing (384-dim, offline)")

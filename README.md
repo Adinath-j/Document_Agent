@@ -43,7 +43,7 @@ entry instead of inventing one.
 | 3 | Red Flag Agent | Deterministic forensic rules plus disclosure audits |
 | 4 | Research Agent | Multi-document grounded Q&A with citations and session history |
 | 5 | Comparison Agent | Unit-normalized peer benchmarking with currency/period warnings |
-| 6 | Report Agent | Executive Summary and Key Financials sections from stored evidence |
+| 6 | Report Agent | 5-section research dossiers (Executive Summary, Key Financials, Red Flags, Company Comparison, Outlook), saved report persistence, and ReportLab PDF export |
 
 Orchestration is a durable, database-backed pipeline (`POST /documents/{id}/process`)
 with per-agent run records and job status. See `Engine/docs/ORCHESTRATION.md` and
@@ -55,12 +55,11 @@ with per-agent run records and job status. See `Engine/docs/ORCHESTRATION.md` an
 
 | Milestone | Scope | Status |
 |---|---|---|
-| 1 | Document intelligence, workspaces/sessions, ingestion and vector indexing | Complete |
-| 2 | Extraction Agent, Red Flag Agent, sequential orchestration | Complete |
-| 2.4 | Evidence validation, hallucination suppression, seed validation report | Complete — 102/102 cases pass |
-| 3 | Research Agent, Comparison Agent, conversational UI | Complete |
-| 3.4 | Report Agent (Executive Summary + Key Financials) | Backend complete; Reports UI remains a Milestone 4 stub |
-| 4 | Remaining report sections, PDF export, report persistence | Pending |
+| 1 | Document intelligence, workspaces/sessions, ingestion, vector indexing, Supabase auth & ownership | Complete |
+| 2 | Extraction Agent (`Decimal` ratios), Red Flag Agent, sequential orchestration | Complete |
+| 2.4 | Evidence validation, hallucination suppression, seed validation report | Complete |
+| 3 | Research Agent, Comparison Agent, conversational UI, persisted chat history | Complete |
+| 4 | 5-section Report Agent, ReportLab PDF export, SQLite & PostgreSQL report persistence, `ReportView` UI, Qdrant/PostgreSQL ownership isolation | Complete |
 
 Details and evidence: `Engine/docs/IMPLEMENTATION_STATUS.md`,
 `Engine/docs/MILESTONE_2_4_AND_3_IMPLEMENTATION.md`, `Engine/docs/VALIDATION_REPORT.md`.
@@ -100,12 +99,12 @@ Vite serves on port 5173 and proxies `/api` to `http://localhost:8000`.
 
 ```powershell
 cd Engine
-.\venv\Scripts\python.exe scripts\create_seed_pdfs.py
 .\venv\Scripts\python.exe scripts\test_seed_ingestion.py
 ```
 
-Five PDFs ship in `Engine/seed_documents/` (Acme Cloud 10-K, Acme Tech 10-K Alternate,
-Apex Financial annual report, Infosys annual report, Zenith Energy earnings call).
+Four FY25 annual report PDFs ship in `Engine/seed_documents/` (`infosys_annual_report_fy25.pdf`,
+`tcs_annual_report_fy25.pdf`, `wipro_annual_report_fy25.pdf`, `hcltech_annual_report_fy25.pdf`),
+supported by the default `50 MiB` (`52428800` bytes) `MAX_FILE_SIZE` setting.
 
 ---
 
@@ -113,14 +112,13 @@ Apex Financial annual report, Infosys annual report, Zenith Energy earnings call
 
 ```powershell
 cd Engine
-.\venv\Scripts\python.exe run_tests.py                      # 115 tests, 1 skipped
-.\venv\Scripts\python.exe scripts\validate_seed_documents.py
+.\venv\Scripts\python.exe run_tests.py                      # 124 tests pass (0 failures)
+.\venv\Scripts\python.exe test_final.py                     # 24/24 security, integration & UI build checks pass
+.\venv\Scripts\python.exe -m pytest tests -q                # 124 passed
 ```
 
 The test runner uses an isolated temporary SQLite database, temporary upload directory, and a
-temporary vector index, so the demo data in `documents.db` is never modified. The seed
-validation script writes `Engine/docs/VALIDATION_REPORT.md` and
-`Engine/docs/validation_report.json`.
+temporary vector index, so demo data in `documents.db` and `Engine/seed_documents/` is never modified.
 
 ---
 
@@ -135,14 +133,14 @@ Keys are read from the environment by `Engine/app/config.py`.
 | `STORAGE_PROVIDER`, `SUPABASE_*`, `UPLOAD_DIR` | Local filesystem or Supabase Storage |
 | `VECTOR_STORE_TYPE`, `QDRANT_*`, `CHROMA_*` | Qdrant primary, ChromaDB fallback |
 | `EMBEDDING_PROVIDER`, `EMBEDDING_MODEL`, `EMBEDDING_DIMENSION` | OpenAI, SentenceTransformers, or offline hashing |
-| `LLM_PROVIDER`, `OPENAI_API_KEY`, `LLM_MODEL` | Live reasoning or deterministic mock |
+| `VITE_API_BASE_URL`, `VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY` | Frontend proxy base path and Supabase Auth client (`Frontend/.env`) |
 
 No credentials are committed. `.gitignore` excludes `.env*` (except `.env.example`),
 databases, vector stores, uploaded PDFs, logs, virtualenvs, `node_modules`, and build output.
 
-**Verified profile:** Python 3.13 venv, SQLite, local storage, ChromaDB, hashing embeddings,
-mock LLM. The OpenAI, Supabase, and Qdrant cloud profiles are implemented adapters but were
-not verified in this environment.
+**Verified profile:** Python 3.14 venv + Node v24.22.1 Vite build with SQLite, ChromaDB/LocalJSON,
+hashing embeddings, mock LLM, and mocked contract/isolation verification for PostgreSQL, Qdrant,
+and Supabase Storage adapters. Live cloud runs require valid credentials in `.env` and `Frontend/.env`.
 
 ---
 

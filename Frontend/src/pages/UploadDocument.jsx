@@ -168,11 +168,25 @@ export default function UploadDocument({
     setUploadProgress(20);
     setCurrentStageIndex(0);
 
+    let progressTimer = null;
     try {
       setUploadProgress(40);
       setCurrentStageIndex(1); // Parsing
+      progressTimer = setInterval(() => {
+        setUploadProgress((prev) => {
+          if (prev >= 76) return prev;
+          const next = Math.min(76, prev + 6);
+          if (next >= 64) setCurrentStageIndex(3); // Indexing
+          else if (next >= 52) setCurrentStageIndex(2); // Chunking
+          return next;
+        });
+      }, 1500);
 
       const res = await api.uploadDocument(file, null, selectedSessionId || null);
+      if (progressTimer) {
+        clearInterval(progressTimer);
+        progressTimer = null;
+      }
 
       setUploadProgress(80);
       setCurrentStageIndex(3); // Indexing
@@ -224,6 +238,10 @@ export default function UploadDocument({
       setSimulationFailed(true);
       setValidationError(`Upload failed: ${err.message}`);
       toast.error(`Upload error: ${err.message}`);
+    } finally {
+      if (progressTimer) {
+        clearInterval(progressTimer);
+      }
     }
   }
 

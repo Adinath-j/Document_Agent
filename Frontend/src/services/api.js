@@ -406,7 +406,7 @@ export const api = {
     return await request(`/documents/upload${queryStr}`, {
       method: "POST",
       body: formData,
-      timeout: 120000
+      timeout: 300000
     });
   },
 

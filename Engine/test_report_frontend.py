@@ -29,7 +29,7 @@ class TestReportFrontend(unittest.TestCase):
 
     def test_live_pdf_download(self):
         content = self.read("pages/ReportView.jsx")
-        self.assertIn("await api.exportReportPdf(", content)
+        self.assertIn("await api.downloadSavedReport(", content)
         self.assertIn("URL.createObjectURL", content)
         self.assertIn("URL.revokeObjectURL", content)
 

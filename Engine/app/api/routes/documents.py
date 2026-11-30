@@ -3,6 +3,7 @@
 from pathlib import Path
 from typing import List, Optional
 from fastapi import APIRouter, File, HTTPException, Query, UploadFile, Depends
+from starlette.concurrency import run_in_threadpool
 from app.api.dependencies.auth import get_current_user
 from fastapi.responses import FileResponse
 from fastapi import BackgroundTasks
@@ -118,12 +119,13 @@ async def upload_document(
             service.settings.max_file_size + 1
         )
 
-        result = service.process_pdf_upload(
+        result = await run_in_threadpool(
+            service.process_pdf_upload,
             file_bytes=content,
             filename=file.filename,
             workspace_id=workspace_id,
             session_id=session_id,
-            user_id=user_id
+            user_id=user_id,
         )
 
         if not result.already_exists:
@@ -158,6 +160,15 @@ async def upload_document(
         ) from exc
 
     except RuntimeError as exc:
+        msg = str(exc)
+        if "429" in msg or "RESOURCE_EXHAUSTED" in msg or "quota" in msg.lower():
+            raise HTTPException(
+                status_code=429,
+                detail=(
+                    "Embedding provider rate limit or quota exceeded (Gemini Free Tier allows 100 chunks/min). "
+                    "Try a smaller PDF (<= 100 chunks), wait ~1 minute, or use paid quota / local embeddings."
+                ),
+            ) from exc
         raise HTTPException(
             status_code=502,
             detail="Document processing failed"

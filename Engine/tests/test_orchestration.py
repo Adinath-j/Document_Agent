@@ -23,8 +23,11 @@ class TestWorkflowOrchestration(unittest.TestCase):
 
     def test_evidence_validation_node_logic(self):
         repo = SQLiteRepository(db_path=":memory:")
+        ws = repo.create_user_workspace(user_id="user-orch-1", name="Orch WS")
         repo.create_document({
             "document_id": "doc-orch-1",
+            "workspace_id": ws["workspace_id"],
+            "user_id": "user-orch-1",
             "sha256": "orch1",
             "filename": "report.pdf",
             "stored_filename": "report.pdf",
@@ -87,15 +90,40 @@ class TestWorkflowOrchestration(unittest.TestCase):
         self.assertEqual(final_state.final_summary["metrics_extracted"], 8)
         self.assertEqual(final_state.final_summary["red_flags_identified"], 2)
 
-    def test_pipeline_missing_session_raises(self):
-        """Verify MultiAgentWorkflowOrchestrator rejects a non-existent session_id upfront."""
+    def test_pipeline_requires_authenticated_user(self):
+        """Verify MultiAgentWorkflowOrchestrator rejects calls without user_id."""
         with self.assertRaises(ValueError) as ctx:
             MultiAgentWorkflowOrchestrator.run_pipeline(
-                document_id="doc-fail-session",
+                document_id="doc-fail-auth",
                 filename="test.pdf",
                 workspace_id="default-workspace",
                 session_id="non-existent-session-abc",
             )
+        self.assertIn("user id is required", str(ctx.exception).lower())
+
+    def test_pipeline_missing_session_raises(self):
+        """Verify MultiAgentWorkflowOrchestrator rejects a non-existent session_id upfront."""
+        repo = SQLiteRepository(db_path=":memory:")
+        ws = repo.create_user_workspace(user_id="user-orch-session", name="Orch Session WS")
+        repo.create_document({
+            "document_id": "doc-fail-session",
+            "workspace_id": ws["workspace_id"],
+            "user_id": "user-orch-session",
+            "sha256": "orch-missing-session",
+            "filename": "test.pdf",
+            "stored_filename": "doc-fail-session.pdf",
+            "storage_path": "",
+            "total_pages": 1,
+        })
+        with patch("app.orchestration.workflow.get_database_repository", return_value=repo):
+            with self.assertRaises(ValueError) as ctx:
+                MultiAgentWorkflowOrchestrator.run_pipeline(
+                    document_id="doc-fail-session",
+                    filename="test.pdf",
+                    workspace_id=ws["workspace_id"],
+                    session_id="non-existent-session-abc",
+                    user_id="user-orch-session",
+                )
         self.assertIn("not found", str(ctx.exception).lower())
 
 

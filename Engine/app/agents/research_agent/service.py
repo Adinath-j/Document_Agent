@@ -18,6 +18,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from app.agents.extraction_agent.calculations import FinancialCalculations
 from app.infrastructure.database import DatabaseRepositoryInterface, get_database_repository
 from app.infrastructure.document_processing import generate_embeddings
+from app.infrastructure.llm import LLMProviderInterface, MockLLMProvider, get_research_llm_provider
 from app.infrastructure.vector_store import VectorStoreInterface, get_vector_store
 from app.schemas.research import (
     AgentCitation,
@@ -158,9 +159,69 @@ class ResearchAgentService:
         self,
         repository: Optional[DatabaseRepositoryInterface] = None,
         vector_store: Optional[VectorStoreInterface] = None,
+        llm_provider: Optional[LLMProviderInterface] = None,
     ):
         self.repo = repository or get_database_repository()
         self.vector_store = vector_store or get_vector_store()
+        self.llm = llm_provider or get_research_llm_provider()
+
+    def _synthesize_with_llm(
+        self,
+        question: str,
+        prior_questions: List[str],
+        direct_facts: List[str],
+        calculated_values: List[str],
+        analytical_conclusions: List[str],
+        evidence_lines: List[str],
+        unavailable: List[str],
+    ) -> Optional[str]:
+        """Use the interactive chat LLM strictly grounded on verified facts & passages."""
+        if isinstance(self.llm, MockLLMProvider):
+            return None
+        if not (direct_facts or calculated_values or analytical_conclusions or evidence_lines):
+            return None
+
+        sections: List[str] = [f"User Question: {question}"]
+        if prior_questions:
+            sections.append("Recent Prior Questions: " + " | ".join(prior_questions[-4:]))
+        if direct_facts:
+            sections.append("Verified Reported Metrics:\n- " + "\n- ".join(direct_facts))
+        if calculated_values:
+            sections.append("Verified Calculated Values:\n- " + "\n- ".join(calculated_values))
+        if analytical_conclusions:
+            sections.append("Analytical & Risk Conclusions:\n- " + "\n- ".join(analytical_conclusions))
+        if evidence_lines:
+            sections.append("Verbatim Retrieved Source Passages:\n- " + "\n- ".join(evidence_lines[:8]))
+        if unavailable:
+            sections.append("Unavailable Information:\n- " + "\n- ".join(unavailable))
+
+        prompt = (
+            "Synthesize a clear, direct financial research response to the User Question.\n"
+            "Rules:\n"
+            "1. Rely strictly ONLY on the verified metrics, conclusions, and verbatim source passages below.\n"
+            "2. Never invent, extrapolate, or modify any numeric value or entity attribute.\n"
+            "3. Preserve exact source document names and page citations (e.g., filename, p. X).\n"
+            "4. Explicitly note any items listed under Unavailable Information.\n"
+            '5. Return valid JSON strictly in this schema: {"answer": "<concise markdown response>"}\n\n'
+            + "\n\n".join(sections)
+        )
+        system_instruction = (
+            "You are FinResearch AI's grounded conversational analyst. "
+            "Never hallucinate numbers or unsupported claims."
+        )
+        try:
+            resp = self.llm.generate(
+                prompt=prompt,
+                system_instruction=system_instruction,
+                temperature=0.0,
+                max_tokens=4096,
+            )
+            data = resp.json()
+            text = (data.get("answer") or "").strip() if isinstance(data, dict) else ""
+            return text or None
+        except Exception as exc:
+            logger.warning("Interactive chat LLM synthesis failed; falling back to deterministic answer: %s", exc)
+            return None
 
     # ------------------------------------------------------------------
     # Public API
@@ -636,9 +697,32 @@ class ResearchAgentService:
         analytical_conclusions = list(dict.fromkeys(analytical_conclusions))
         unavailable = list(dict.fromkeys(unavailable))
 
+        final_answer = "\n\n".join(answer_parts)
+        llm_answer = self._synthesize_with_llm(
+            question=question,
+            prior_questions=prior_questions,
+            direct_facts=direct_facts,
+            calculated_values=calculated_values,
+            analytical_conclusions=analytical_conclusions,
+            evidence_lines=evidence_lines,
+            unavailable=unavailable,
+        )
+        if llm_answer:
+            final_answer = llm_answer
+            steps.append(
+                ResearchStep(
+                    step=len(steps) + 1,
+                    title="Interactive Gemini synthesis",
+                    detail=(
+                        f"Synthesized conversational answer grounded strictly in {len(citations)} citation(s) "
+                        f"via {type(self.llm).__name__} ({getattr(self.llm, 'model', 'gemini')})."
+                    ),
+                )
+            )
+
         return ResearchAnswerResponse(
             question=question,
-            answer="\n\n".join(answer_parts),
+            answer=final_answer,
             direct_facts=direct_facts,
             calculated_values=calculated_values,
             analytical_conclusions=analytical_conclusions,

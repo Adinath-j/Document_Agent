@@ -266,29 +266,129 @@ with TemporaryDirectory(ignore_cleanup_errors=True) as directory:
     run_tests(fallback)
 
 
-print("\n--- Qdrant restrictions ---")
+print("\n--- QdrantVectorStore (Ownership Isolated) ---")
 
-qdrant = object.__new__(QdrantVectorStore)
+from unittest.mock import MagicMock, patch
 
-check(
-    "Qdrant semantic search disabled",
-    rejected(
-        lambda: qdrant.search_chunks([1.0, 0.0, 0.0]),
-        RuntimeError
-    )
-)
+with patch.object(QdrantVectorStore, "_ensure_collection", return_value=True):
+    qdrant = QdrantVectorStore(url="http://mock-qdrant:6333", collection_name="security_test", vector_size=3)
 
-check(
-    "Qdrant direct retrieval disabled",
-    rejected(
-        lambda: qdrant.get_chunks_by_document(
-            "doc-a",
-            user_id="user-a",
-            workspace_id="workspace-a"
-        ),
-        RuntimeError
-    )
-)
+qdrant_points = {}
+
+
+def _qdrant_matches_filter(payload, flt):
+    for clause in (flt or {}).get("must", []):
+        key = clause.get("key")
+        val = (clause.get("match") or {}).get("value")
+        if payload.get(key) != val:
+            return False
+    return True
+
+
+def _mock_qdrant_put(url, headers=None, json=None):
+    resp = MagicMock()
+    resp.status_code = 200
+    for pt in (json or {}).get("points", []):
+        qdrant_points[pt["id"]] = pt
+    return resp
+
+
+def _mock_qdrant_post(url, headers=None, json=None):
+    resp = MagicMock()
+    resp.status_code = 200
+    body = json or {}
+    flt = body.get("filter")
+    if url.endswith("/points/search"):
+        hits = []
+        for pt_id, pt in qdrant_points.items():
+            if _qdrant_matches_filter(pt["payload"], flt):
+                hits.append({"id": pt_id, "score": 0.98, "payload": pt["payload"]})
+        resp.json.return_value = {"result": hits[: body.get("limit", 5)]}
+    elif url.endswith("/points/scroll"):
+        pts = [
+            {"id": pt_id, "payload": pt["payload"]}
+            for pt_id, pt in qdrant_points.items()
+            if _qdrant_matches_filter(pt["payload"], flt)
+        ]
+        resp.json.return_value = {"result": {"points": pts, "next_page_offset": None}}
+    elif "/points/delete" in url:
+        to_delete = [
+            pt_id for pt_id, pt in qdrant_points.items()
+            if _qdrant_matches_filter(pt["payload"], flt)
+        ]
+        for pt_id in to_delete:
+            qdrant_points.pop(pt_id, None)
+        resp.json.return_value = {"result": {"status": "completed"}}
+    elif url.endswith("/points/count"):
+        resp.json.return_value = {"result": {"count": len(qdrant_points)}}
+    else:
+        resp.status_code = 404
+    return resp
+
+
+with patch("httpx.Client.put", side_effect=_mock_qdrant_put), patch("httpx.Client.post", side_effect=_mock_qdrant_post):
+    q_chunks = [
+        {
+            "chunk_id": "doc-a-1",
+            "document_id": "doc-a",
+            "user_id": "user-a",
+            "workspace_id": "workspace-a",
+            "text": "Account A Qdrant revenue",
+            "is_table": False,
+        },
+        {
+            "chunk_id": "doc-b-1",
+            "document_id": "doc-b",
+            "user_id": "user-b",
+            "workspace_id": "workspace-b",
+            "text": "Account B Qdrant revenue",
+            "is_table": True,
+        },
+    ]
+    qdrant.upsert_chunks(q_chunks, [[1.0, 0.0, 0.0], [1.0, 0.0, 0.0]])
+
+    # Inject a legacy unowned point directly to verify defense-in-depth exclusion
+    qdrant_points["legacy-point-1"] = {
+        "id": "legacy-point-1",
+        "payload": {
+            "chunk_id": "doc-a-legacy",
+            "document_id": "doc-a",
+            "workspace_id": "workspace-a",
+            "text": "Legacy unowned Qdrant chunk",
+        },
+    }
+
+    q_scope_a = {"user_id": "user-a", "workspace_id": "workspace-a", "document_id": "doc-a"}
+    q_scope_b = {"user_id": "user-b", "workspace_id": "workspace-b", "document_id": "doc-b"}
+
+    res_a = qdrant.search_chunks([1.0, 0.0, 0.0], filters=q_scope_a)
+    check("Qdrant owner search retrieves only own chunk", [r["chunk_id"] for r in res_a] == ["doc-a-1"])
+    check("Qdrant preserves user_id & workspace_id in metadata", res_a[0]["metadata"].get("user_id") == "user-a" and res_a[0]["metadata"].get("workspace_id") == "workspace-a")
+    check("Qdrant cross-user search blocked", not qdrant.search_chunks([1.0, 0.0, 0.0], filters={**q_scope_b, "user_id": "user-a"}))
+    check("Qdrant wrong workspace blocked", not qdrant.search_chunks([1.0, 0.0, 0.0], filters={**q_scope_a, "workspace_id": "workspace-b"}))
+    check("Qdrant unscoped search rejected", rejected(lambda: qdrant.search_chunks([1.0, 0.0, 0.0])))
+    check("Qdrant missing user_id rejected", rejected(lambda: qdrant.search_chunks([1.0, 0.0, 0.0], filters={"document_id": "doc-a", "workspace_id": "workspace-a"})))
+    check("Qdrant empty user_id rejected", rejected(lambda: qdrant.search_chunks([1.0, 0.0, 0.0], filters={**q_scope_a, "user_id": ""})))
+
+    scroll_a = qdrant.get_chunks_by_document("doc-a", user_id="user-a", workspace_id="workspace-a")
+    check("Qdrant owned direct retrieval works & excludes legacy", [r["chunk_id"] for r in scroll_a] == ["doc-a-1"])
+    check("Qdrant cross-user direct retrieval blocked", not qdrant.get_chunks_by_document("doc-b", user_id="user-a", workspace_id="workspace-b"))
+    check("Qdrant direct retrieval requires ownership args", rejected(lambda: qdrant.get_chunks_by_document("doc-a"), TypeError))
+    check("Qdrant table filter works", not qdrant.search_chunks([1.0, 0.0, 0.0], filters={**q_scope_a, "is_table": True}))
+
+    # Defense-in-depth even if an external mock returns an unowned payload ignoring filter
+    bad_payload_resp = MagicMock()
+    bad_payload_resp.status_code = 200
+    bad_payload_resp.json.return_value = {"result": [{"id": "x", "score": 0.99, "payload": {"chunk_id": "doc-b-1", "document_id": "doc-b", "user_id": "user-b", "workspace_id": "workspace-b", "text": "leak"}}]}
+    with patch("httpx.Client.post", return_value=bad_payload_resp):
+        check("Qdrant defense-in-depth filters leaked search payload", not qdrant.search_chunks([1.0, 0.0, 0.0], filters=q_scope_a))
+
+    deleted = qdrant.delete_owned_chunks("doc-a", user_id="user-a", workspace_id="workspace-a")
+    check("Qdrant delete_owned_chunks removes only owned points", deleted and not qdrant.get_chunks_by_document("doc-a", user_id="user-a", workspace_id="workspace-a") and len(qdrant.get_chunks_by_document("doc-b", user_id="user-b", workspace_id="workspace-b")) == 1)
+
+    invalid_q = q_chunks[0].copy()
+    invalid_q.pop("user_id")
+    check("Qdrant indexing without owner rejected", rejected(lambda: qdrant.upsert_chunks([invalid_q], [[1.0, 0.0, 0.0]])))
 
 print("\n==============================")
 print(f"Total tests : {passed + failed}")

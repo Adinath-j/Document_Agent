@@ -25,5 +25,6 @@ os.environ["CHROMA_DB_DIR"] = str(TEST_DIR / "chroma_db")
 os.environ["CHROMA_COLLECTION"] = "test_chunks"
 os.environ["EMBEDDING_PROVIDER"] = "hashing"
 os.environ["LLM_PROVIDER"] = "mock"
+os.environ["RESEARCH_LLM_PROVIDER"] = "mock"
 
 atexit.register(shutil.rmtree, TEST_DIR, ignore_errors=True)

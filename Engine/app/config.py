@@ -41,8 +41,8 @@ class Settings(BaseSettings):
     upload_dir: str = Field(default=str(BASE_DIR / "uploads"))
     seed_docs_dir: str = Field(default=str(BASE_DIR / "seed_documents"))
     max_file_size: int = Field(
-        default=22 * 1024 * 1024,
-        description="Maximum upload size in bytes (22MB)",
+        default=50 * 1024 * 1024,
+        description="Maximum upload size in bytes (50MB)",
     )
 
     # Vector Database: Qdrant with ChromaDB fallback
@@ -57,14 +57,14 @@ class Settings(BaseSettings):
     chroma_db_dir: str = Field(default=str(BASE_DIR / "chroma_db"))
     chroma_collection: str = Field(default="financial_chunks_local_minilm_v1")
 
-    # Embeddings Provider: 'openai' (default) or 'sentence-transformers' / 'local'
+    # Embeddings Provider: 'openai', 'gemini', 'sentence-transformers', or 'hashing'
     embedding_provider: str = Field(
         default="openai",
-        description="Embedding provider: 'openai' or 'sentence-transformers'",
+        description="Embedding provider: 'openai', 'gemini', 'sentence-transformers', or 'hashing'",
     )
     embedding_model: str = Field(
         default="text-embedding-3-small",
-        description="OpenAI or HuggingFace model identifier for embeddings",
+        description="OpenAI, Gemini, or HuggingFace model identifier for embeddings",
     )
     embedding_model_name: str = Field(
         default="sentence-transformers/all-MiniLM-L6-v2",
@@ -79,11 +79,22 @@ class Settings(BaseSettings):
     )
     llm_model: str = Field(default="gpt-4o", description="Primary reasoning LLM model name")
     llm_reasoning_effort: str = Field(default="high", description="Reasoning effort: 'low', 'medium', or 'high'")
-    llm_api_key: Optional[str] = Field(default=None, description="API key for cloud LLM")
+    llm_api_key: Optional[str] = Field(default=None, description="API key for active cloud LLM provider")
     openai_api_key: Optional[str] = Field(default=None, description="Direct OpenAI API key alias")
+    gemini_api_key: Optional[str] = Field(default=None, description="Direct Google Gemini API key")
     openai_base_url: str = Field(default="https://api.openai.com/v1")
     openai_enable_pdf_vision: bool = Field(default=False)
     llm_temperature: float = Field(default=0.0)
+
+    # Interactive Research Chat LLM (isolated from background document processing)
+    research_llm_provider: str = Field(
+        default="auto",
+        description="LLM provider for interactive research chat: 'gemini', 'openai', 'mock', or 'auto'",
+    )
+    research_llm_model: Optional[str] = Field(
+        default=None,
+        description="Optional model identifier for interactive research chat (e.g. gemini-4-hydrogen)",
+    )
 
     # Chunking
     chunk_target_tokens: int = Field(default=350)

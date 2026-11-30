@@ -1,34 +1,51 @@
 """End-to-End Test Suite for Document Agent Service."""
 
+import tempfile
 import unittest
 from pathlib import Path
 
 from app.agents.document_agent import DocumentAgentService
-from app.infrastructure.database import get_database_repository
-from app.infrastructure.vector_store import get_vector_store
+from app.infrastructure.database import SQLiteRepository
+from app.infrastructure.document_processing.seed_generator import generate_seed_pdf_files
+from app.infrastructure.storage import LocalFileStorage
+from app.infrastructure.vector_store import ChromaVectorStore
 
 
 class TestDocumentAgentEndToEnd(unittest.TestCase):
-    """Integration and End-to-End tests using real financial PDF documents."""
+    """Integration and End-to-End tests using synthetic financial PDF documents."""
 
     def setUp(self):
-        self.service = DocumentAgentService()
-        self.seed_file = Path("seed_documents/zenith_energy_earnings_call_q4_fy25.pdf")
-        if not self.seed_file.exists():
-            from app.infrastructure.document_processing.seed_generator import generate_seed_pdf_files
-            generate_seed_pdf_files(Path("seed_documents"))
+        self.temp_dir = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        tmp = Path(self.temp_dir.name)
+        self.repo = SQLiteRepository(db_path=str(tmp / "doc_agent.db"))
+        self.storage = LocalFileStorage(upload_dir=str(tmp / "uploads"))
+        self.vector_store = ChromaVectorStore(
+            persist_dir=str(tmp / "chroma"),
+            collection_name="test_doc_agent_e2e",
+        )
+        self.service = DocumentAgentService(
+            repository=self.repo,
+            storage=self.storage,
+            vector_store=self.vector_store,
+        )
+        seed_dir = tmp / "seed_docs"
+        generate_seed_pdf_files(seed_dir)
+        self.seed_file = seed_dir / "zenith_energy_earnings_call_q4_fy25.pdf"
+        self.user_id = "user-doc-agent-e2e"
+        self.workspace = self.repo.get_or_create_default_workspace(self.user_id)
+
+    def tearDown(self):
+        self.temp_dir.cleanup()
 
     def test_end_to_end_ingestion_and_search(self):
-        if not self.seed_file.exists():
-            self.skipTest("Seed document zenith_energy_earnings_call_q4_fy25.pdf not found.")
-
         file_bytes = self.seed_file.read_bytes()
 
         # 1. Ingest PDF
         upload_resp = self.service.process_pdf_upload(
             file_bytes=file_bytes,
             filename=self.seed_file.name,
-            workspace_id="default-workspace",
+            workspace_id=self.workspace["workspace_id"],
+            user_id=self.user_id,
         )
 
         self.assertIsNotNone(upload_resp.document_id)
@@ -41,6 +58,8 @@ class TestDocumentAgentEndToEnd(unittest.TestCase):
         second_resp = self.service.process_pdf_upload(
             file_bytes=file_bytes,
             filename=self.seed_file.name,
+            workspace_id=self.workspace["workspace_id"],
+            user_id=self.user_id,
         )
         self.assertEqual(second_resp.document_id, upload_resp.document_id)
         self.assertTrue(second_resp.already_exists)
@@ -52,11 +71,13 @@ class TestDocumentAgentEndToEnd(unittest.TestCase):
             query=query,
             top_k=3,
             document_id=upload_resp.document_id,
+            user_id=self.user_id,
         )
 
         self.assertGreaterEqual(search_resp.result_count, 1)
         top_match = search_resp.results[0]
         self.assertEqual(top_match.metadata["document_id"], upload_resp.document_id)
+        self.assertEqual(top_match.metadata["user_id"], self.user_id)
         self.assertEqual(top_match.metadata["page_number"], 1)
         self.assertIn("revenue", top_match.text.lower())
         self.assertLess(top_match.distance, 1.0)
@@ -71,4 +92,3 @@ class TestDocumentAgentEndToEnd(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
-

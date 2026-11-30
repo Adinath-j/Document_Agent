@@ -103,10 +103,12 @@ class TestExtractionAgentService(unittest.TestCase):
             pass
 
     def test_service_extraction_and_persistence(self):
-        # Create document record first
+        # Create owned workspace & document record first
+        ws = self.repo.create_user_workspace(user_id="user-ext-1", name="Extraction WS")
         doc_data = {
             "document_id": "doc-extract-101",
-            "workspace_id": "ws-1",
+            "workspace_id": ws["workspace_id"],
+            "user_id": "user-ext-1",
             "sha256": "aabbcc11223344556677889900aabbcc11223344556677889900aabbcc112233",
             "filename": "tech_10k.pdf",
             "stored_filename": "tech_10k.pdf",
@@ -135,6 +137,7 @@ class TestExtractionAgentService(unittest.TestCase):
 
         financials = self.service.extract_document_financials(
             document_id="doc-extract-101",
+            user_id="user-ext-1",
             chunks=[sample_chunk],
         )
 

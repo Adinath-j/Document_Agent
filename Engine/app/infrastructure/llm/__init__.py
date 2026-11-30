@@ -7,6 +7,7 @@ from app.infrastructure.llm.provider import (
     MockLLMProvider,
     OpenAILLMProvider,
     get_llm_provider,
+    get_research_llm_provider,
 )
 from app.infrastructure.llm.structured_output import StructuredOutputParser
 
@@ -17,6 +18,7 @@ __all__ = [
     "OpenAILLMProvider",
     "GeminiLLMProvider",
     "get_llm_provider",
+    "get_research_llm_provider",
     "StructuredOutputParser",
 ]
 

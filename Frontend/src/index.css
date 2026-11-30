@@ -1140,16 +1140,53 @@ h4 { font-size: 14px; font-weight: 600; }
 .bg-card-subtle { background: var(--bg-card-subtle); }
 .bg-card-hover { background: var(--bg-card-hover); }
 
+.w-8 { width: 32px; }
+.h-8 { height: 32px; }
+.w-2 { width: 8px; }
+.h-2 { height: 8px; }
+.max-w-32 { max-width: 8rem; }
+.max-w-7xl { max-width: 80rem; }
+.mx-auto { margin-left: auto; margin-right: auto; }
+.object-cover { object-fit: cover; }
+
+.mr-1 { margin-right: 4px; }
+.mr-1\.5 { margin-right: 6px; }
+.ml-1\.5 { margin-left: 6px; }
+.col-span-2 { grid-column: span 2 / span 2; }
+.hidden { display: none; }
+
+.hover\:bg-danger\/10:hover { background: rgba(244, 63, 94, 0.1) !important; }
+.hover\:text-danger:hover { color: var(--danger) !important; }
+.hover\:border-danger\/30:hover { border-color: rgba(244, 63, 94, 0.3) !important; }
+
 .grid { display: grid; }
 .grid-cols-1 { grid-template-columns: repeat(1, minmax(0, 1fr)); }
 .grid-cols-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .grid-cols-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .grid-cols-4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 
+@media (min-width: 640px) {
+  .sm\:block { display: block; }
+  .sm\:inline { display: inline; }
+  .sm\:flex-row { flex-direction: row; }
+  .sm\:items-center { align-items: center; }
+  .sm\:justify-between { justify-content: space-between; }
+  .sm\:mt-0 { margin-top: 0; }
+  .sm\:text-lg { font-size: 18px; }
+  .sm\:grid-cols-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+
 @media (min-width: 768px) {
+  .md\:inline { display: inline; }
   .md\:grid-cols-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .md\:grid-cols-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .md\:grid-cols-4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+}
+
+@media (min-width: 1024px) {
+  .lg\:inline { display: inline; }
+  .lg\:hidden { display: none; }
+  .lg\:grid-cols-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 
 /* Dashboard Grids */
@@ -2003,13 +2040,17 @@ pre.code-block {
   width: 100%;
 }
 
+.page-container > .page {
+  padding: 0;
+}
+
 /* ==========================================================================
    COLLAPSIBLE SIDEBAR (DARK NAVY ENTERPRISE AESTHETIC)
    ========================================================================== */
 
 .fin-sidebar {
-  width: 250px;
-  min-width: 250px;
+  width: 268px;
+  min-width: 268px;
   background: #0a1128;
   border-right: 1px solid rgba(255, 255, 255, 0.08);
   padding: 20px 14px;
@@ -2193,6 +2234,7 @@ pre.code-block {
   display: flex;
   align-items: center;
   justify-content: center;
+  gap: 6px;
   width: 100%;
   padding: 8px 12px;
   border-radius: 6px;
@@ -2441,8 +2483,9 @@ pre.code-block {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
   padding: 12px 24px;
-  gap: 16px;
+  gap: 12px 16px;
 }
 
 .fin-navbar-left {
@@ -3635,7 +3678,25 @@ pre.code-block {
 
 @media (max-width: 768px) {
   .fin-sidebar { display: none; }
-  .fin-mobile-toggle-btn { display: flex; }
+  .fin-sidebar.mobile-open {
+    display: flex;
+    position: fixed;
+    top: 0;
+    left: 0;
+    bottom: 0;
+    width: 268px;
+    min-width: 268px;
+    z-index: 60;
+    box-shadow: 0 20px 45px rgba(0, 0, 0, 0.45);
+  }
+  .fin-mobile-backdrop {
+    position: fixed;
+    inset: 0;
+    background: rgba(2, 6, 23, 0.6);
+    z-index: 55;
+  }
+  .fin-navbar { padding: 10px 16px; }
+  .fin-mobile-toggle-btn { display: flex; align-items: center; justify-content: center; }
   .fin-metrics-grid { grid-template-columns: 1fr; }
   .fin-agents-grid { grid-template-columns: 1fr; }
   .page-container { padding: 16px; }
@@ -7437,15 +7498,17 @@ pre.code-block {
 /* Two-Panel Workspace */
 .fin-research-workspace {
   display: grid;
-  grid-template-columns: 1fr 380px;
+  grid-template-columns: minmax(0, 1fr) 380px;
+  grid-template-rows: minmax(0, 1fr);
   flex: 1;
+  min-height: 0;
   overflow: hidden;
   position: relative;
   transition: grid-template-columns 0.2s ease;
 }
 
 .fin-research-workspace.panel-collapsed {
-  grid-template-columns: 1fr 0px;
+  grid-template-columns: minmax(0, 1fr) 0px;
 }
 
 /* Conversation Column */
@@ -7453,6 +7516,8 @@ pre.code-block {
   display: flex;
   flex-direction: column;
   height: 100%;
+  min-width: 0;
+  min-height: 0;
   overflow: hidden;
   background: var(--bg-main);
   border-right: 1px solid var(--border-color);
@@ -7566,10 +7631,16 @@ pre.code-block {
 /* ==========================================================================
    CONTEXT & SOURCES RIGHT PANEL
    ========================================================================== */
+.fin-panel-backdrop {
+  display: none;
+}
+
 .fin-context-sources-panel {
   display: flex;
   flex-direction: column;
   height: 100%;
+  min-width: 0;
+  min-height: 0;
   background: var(--bg-sidebar);
   border-left: 1px solid var(--border-color);
   overflow: hidden;
@@ -7853,12 +7924,13 @@ pre.code-block {
 }
 
 /* Mobile Slide-Over Drawer */
-@media (max-width: 1024px) {
+@media (max-width: 1023px) {
   .fin-research-workspace {
-    grid-template-columns: 1fr !important;
+    grid-template-columns: minmax(0, 1fr) !important;
   }
 
   .fin-panel-backdrop {
+    display: block;
     position: fixed;
     inset: 0;
     background: rgba(0, 0, 0, 0.65);
@@ -7887,6 +7959,9 @@ pre.code-block {
   padding: 3px 8px;
   outline: none;
   font-size: 0.75rem;
+  max-width: 210px;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .fin-header-select option {

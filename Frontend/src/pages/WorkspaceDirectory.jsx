@@ -305,7 +305,7 @@ export default function WorkspaceDirectory({
                     <div className="session-card-meta-row mt-4">
                       <span className="meta-pill">
                         <FileText size={12} className="text-accent mr-1" />
-                        {session.documents?.length || 1} Document(s)
+                        {session.documents?.length ?? 0} Document(s)
                       </span>
                       <span className="meta-pill text-muted">
                         <Calendar size={12} className="mr-1" />
@@ -405,7 +405,7 @@ export default function WorkspaceDirectory({
                         </TableCell>
                         <TableCell align="center" numeric>
                           <span className="text-xs font-mono font-semibold">
-                            {session.documents?.length || 1}
+                            {session.documents?.length ?? 0}
                           </span>
                         </TableCell>
                         <TableCell>

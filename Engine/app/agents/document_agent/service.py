@@ -238,6 +238,15 @@ class DocumentAgentService:
                 indexed_successfully = True
             except Exception as e:
                 logger.exception("Failed to index document %s into vector store: %s", document_id, e)
+                if not existing_doc:
+                    try:
+                        self.storage.delete_file(document_id)
+                    except Exception:
+                        pass
+                    try:
+                        self.repo.delete_user_document(document_id, user_id)
+                    except Exception:
+                        pass
                 raise RuntimeError(f"Document saved, but vector indexing failed: {e}") from e
 
         # 8. Construct Response Message
@@ -528,8 +537,25 @@ class DocumentAgentService:
             metadata=doc.get("metadata", {}),
         )
 
-    def ingest_seed_documents(self) -> List[SeedDocumentResult]:
-        """Process and index preloaded seed financial documents."""
+    def ingest_seed_documents(
+        self,
+        *,
+        user_id: str,
+        workspace_id: Optional[str] = None,
+        auto_process: bool = False,
+    ) -> List[SeedDocumentResult]:
+        """Process and index preloaded seed financial documents for an authenticated user."""
+        if not user_id:
+            raise ValueError("Authenticated user_id is required.")
+
+        if workspace_id:
+            workspace = self.repo.get_user_workspace(workspace_id=workspace_id, user_id=user_id)
+            if not workspace:
+                raise ValueError("Workspace not found.")
+        else:
+            workspace = self.repo.get_or_create_default_workspace(user_id=user_id)
+
+        target_workspace_id = workspace["workspace_id"]
         seed_dir = Path(self.settings.seed_docs_dir)
         results: List[SeedDocumentResult] = []
 
@@ -548,8 +574,18 @@ class DocumentAgentService:
                 resp = self.process_pdf_upload(
                     file_bytes=data,
                     filename=pdf_file.name,
-                    workspace_id="default-workspace",
+                    workspace_id=target_workspace_id,
+                    user_id=user_id,
                 )
+                if auto_process and not resp.already_exists and resp.indexed:
+                    from app.orchestration.workflow import MultiAgentWorkflowOrchestrator
+                    MultiAgentWorkflowOrchestrator.run_pipeline(
+                        document_id=resp.document_id,
+                        filename=resp.filename,
+                        workspace_id=target_workspace_id,
+                        session_id=resp.session_id,
+                        user_id=user_id,
+                    )
                 results.append(
                     SeedDocumentResult(
                         filename=pdf_file.name,

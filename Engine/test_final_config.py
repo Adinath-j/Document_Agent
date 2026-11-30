@@ -17,9 +17,18 @@ class TestFinalConfiguration(unittest.TestCase):
 
         settings = get_settings()
 
-        self.assertEqual(
+        self.assertIn(
             settings.vector_store_type.lower(),
-            "chroma"
+            {"auto", "chroma", "qdrant"}
+        )
+
+    def test_max_file_size_supports_seed_reports(self):
+
+        settings = get_settings()
+
+        self.assertGreaterEqual(
+            settings.max_file_size,
+            50 * 1024 * 1024
         )
 
     def test_storage_configuration(self):

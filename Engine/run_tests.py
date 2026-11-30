@@ -38,6 +38,7 @@ def configure_isolated_test_environment() -> Path:
     # Deterministic, offline model behaviour.
     os.environ["EMBEDDING_PROVIDER"] = "hashing"
     os.environ["LLM_PROVIDER"] = "mock"
+    os.environ["RESEARCH_LLM_PROVIDER"] = "mock"
     return test_dir
 
 # Add project root to path
@@ -54,7 +55,11 @@ def run_all_tests() -> bool:
     print("=" * 70)
 
     loader = unittest.TestLoader()
-    suite = loader.discover(start_dir="tests", pattern="test_*.py")
+    suite = loader.discover(
+        start_dir=str(ROOT_DIR / "tests"),
+        pattern="test_*.py",
+        top_level_dir=str(ROOT_DIR),
+    )
 
     runner = unittest.TextTestRunner(verbosity=2)
     result = runner.run(suite)

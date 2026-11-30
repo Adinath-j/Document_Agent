@@ -80,19 +80,34 @@ CANONICAL_METRIC_MAP: Dict[str, str] = {
 class FinancialNormalizer:
     """Normalizes financial numbers, accounting conventions, units, and periods."""
 
+    # Match a single well-formed plain, Western-grouped, or Indian-grouped number
+    _SINGLE_NUMBER_RE = re.compile(
+        r"^(?:"
+        r"\d+(?:\.\d+)?"
+        r"|\.\d+"
+        r"|\d{1,3}(?:,\d{3})+(?:\.\d+)?"
+        r"|\d{1,2}(?:,\d{2})*,\d{3}(?:\.\d+)?"
+        r")$"
+    )
+    _MAX_ABS_METRIC_VALUE = Decimal("1e18")
+
     @staticmethod
     def parse_numeric_value(raw_val: str) -> Optional[Decimal]:
-        """Parse raw string into Python Decimal.
+        """Parse a single raw string token into Python Decimal.
 
         Handles:
-        - Accounting parentheses for negative numbers: `(120)` -> `-120.00`
+        - Accounting parentheses for negative numbers: `(120)` -> `-120`
         - Currency symbols and commas: `$1,250.50` -> `1250.50`, `₹ 1,53,670` -> `153670`
-        - Dashes/blanks -> None
+        - Dashes/blanks or merged multi-column strings -> None
         """
         if not raw_val:
             return None
 
-        clean = raw_val.strip()
+        clean = str(raw_val).strip()
+        # Reject multi-value cells that contain multiple distinct currency markers
+        if len(re.findall(r"[\$₹€£]", clean)) > 1:
+            return None
+
         # Remove common currency and label noise
         clean = re.sub(r"[\$₹€£]|Rs\.?|INR|USD|EUR", "", clean, flags=re.IGNORECASE).strip()
 
@@ -102,19 +117,29 @@ class FinancialNormalizer:
 
         # Handle accounting parentheses: e.g. (1,234.56) or ( 1234 )
         is_negative = False
-        paren_match = re.match(r"^\s*\(\s*([\d,\.]+)\s*\)\s*$", clean)
+        paren_match = re.match(r"^\(\s*(.+?)\s*\)$", clean)
         if paren_match:
             is_negative = True
-            clean = paren_match.group(1)
-        elif clean.startswith("-") or clean.endswith("-"):
+            clean = paren_match.group(1).strip()
+        elif clean.startswith("-"):
             is_negative = True
-            clean = clean.replace("-", "").strip()
+            clean = clean[1:].strip()
+        elif clean.endswith("-"):
+            is_negative = True
+            clean = clean[:-1].strip()
+        elif clean.startswith("+"):
+            clean = clean[1:].strip()
 
-        # Remove commas and spaces
-        clean = clean.replace(",", "").replace(" ", "")
+        # Reject merged multi-column cells (internal spaces, trailing commas, etc.)
+        if not FinancialNormalizer._SINGLE_NUMBER_RE.match(clean):
+            return None
+
+        clean = clean.replace(",", "")
 
         try:
             val = Decimal(clean)
+            if abs(val) >= FinancialNormalizer._MAX_ABS_METRIC_VALUE:
+                return None
             return -val if is_negative else val
         except (InvalidOperation, ValueError):
             return None

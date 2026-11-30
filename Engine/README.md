@@ -1,287 +1,276 @@
-# Multi-Agent Financial Research System
+# Engine — Multi-Agent Financial Research System Backend
+
 **Infosys Springboard — Vidzai Digital**  
-**Milestones 1–3: Document Intelligence, Financial Extraction, Evidence-Validated Red Flags, Orchestration, Grounded Research, Company Comparison, and Initial Report Generation**
+**Milestones 1–4 Complete:** Document Intelligence, Financial Extraction (`Decimal`), Evidence Validation, Forensic Red Flag Analysis, Conversational Research, Peer Comparison, 5-Section Research Reports & ReportLab PDF Export, and Multi-Tenant Ownership Isolation.
 
 ---
 
-## 1. Project Overview
+## 1. Overview
 
-The **Multi-Agent Financial Research System** is an enterprise-grade AI solution engineered to ingest, parse, analyze, benchmark, and report on complex corporate financial disclosures:
-- **Annual Reports & Statutory Disclosures** (e.g., Integrated Annual Reports, Auditor Reports, Notes to Accounts).
-- **Financial Statements** (Consolidated and Standalone Balance Sheets, Statements of Profit and Loss, Cash Flow Statements).
-- **SEC Filings** (Form 10-K Annual Reports, Form 10-Q Quarterly Reports).
-- **Earnings Call Transcripts** (Executive management commentary, financial reviews, analyst Q&A).
+`Engine/` is the FastAPI backend, multi-agent orchestration engine, and durable background job worker for the Multi-Agent Financial Research System.
 
-### Core Directive: Strict Source Grounding & Zero Hallucination
-- Every extracted financial figure, calculated ratio, and forensic risk finding is bound to an exact source document and verifiable page citation.
-- Tabular financial structures are preserved to prevent column/row misalignment.
-- Deterministic financial mathematics mandate Python `Decimal` rather than LLM arithmetic.
-- Qualitative disclosure audits detect auditor qualifications, going-concern uncertainties, and debt/margin deterioration.
+### Core Guarantees
+- **Strict Source Grounding:** Every extracted metric, ratio disclosure, forensic red flag, research answer, and report section binds back to `document_id`, `page_number`, and a verbatim quote (`exact_quote`).
+- **Deterministic Financial Math:** Financial ratios (`CURRENT_RATIO`, `DEBT_TO_EQUITY`, `GROSS_MARGIN`, `OPERATING_MARGIN`, `NET_PROFIT_MARGIN`, `RETURN_ON_EQUITY`, `FREE_CASH_FLOW`, `YOY_REVENUE_GROWTH`) are computed using Python `Decimal`, never LLM arithmetic.
+- **Multi-Tenant Isolation:** Authenticated Supabase JWTs (`Authorization: Bearer <token>`) scope workspaces, sessions, uploaded documents, vector chunks (Qdrant / ChromaDB / LocalJSON), saved reports, and worker jobs per `user_id`.
 
----
+### Six Specialized Agents + Validation Node
 
-## 2. Implemented Architecture & Agents
-
-```mermaid
-flowchart TD
-    subgraph Client["Presentation & Client Layer"]
-        UI["React + Vite Frontend (http://localhost:5173)"]
-        Swagger["FastAPI OpenAPI / Swagger (http://localhost:8000/docs)"]
-    end
-
-    subgraph API["FastAPI REST API Layer (app/api/)"]
-        HealthRoute["GET /health"]
-        WorkspacesRoute["POST/GET /workspaces<br/>POST/GET /workspaces/{id}/sessions"]
-        DocumentsRoute["POST /documents/upload<br/>GET /documents<br/>GET /documents/{id}/file<br/>POST /documents/seed"]
-        ProcessRoute["POST /documents/{id}/process<br/>GET /workflows/{id}/status"]
-        ExtractRoute["GET /documents/{id}/extraction"]
-        RedFlagRoute["GET /documents/{id}/red-flags"]
-        SearchRoute["POST /search"]
-    end
-
-    subgraph Orchestrator["Multi-Agent Orchestrator (app/orchestration/)"]
-        StateGraph["LangGraph StateGraph / Pipeline"]
-        Worker["Durable Background Worker (worker.py)"]
-    end
-
-    subgraph Agents["Specialized Financial Agents"]
-        DocAgent["Agent 1: Document Intelligence Agent<br/>(PyMuPDF Layout Parsing + Structure Chunker)"]
-        ExtAgent["Agent 2: Financial Extraction Agent<br/>(GAAP Mapping + Decimal Calculations)"]
-        ValNode["Evidence Validation Node<br/>(Citation & Provenance Verification)"]
-        RFAgent["Agent 3: Forensic Red Flag Agent<br/>(Deterministic Rules + Disclosure Audits)"]
-        ResearchAgent["Agent 4: Research Agent<br/>(Multi-step retrieval + citations)"]
-        CompareAgent["Agent 5: Comparison Agent<br/>(Unit-normalized peer benchmarking)"]
-        ReportAgent["Agent 6: Report Agent<br/>(Executive Summary + Key Financials)"]
-    end
-
-    subgraph Storage["Storage & Persistence Layer"]
-        DBRepo["DatabaseRepositoryInterface (SQLite / Supabase PostgreSQL)"]
-        VStore["VectorStoreInterface (Qdrant Cloud / Local ChromaDB)"]
-        FileStore["FileStorageInterface (uploads/ or Supabase Storage)"]
-    end
-
-    UI --> API
-    API --> DocAgent
-    API --> ProcessRoute
-    ProcessRoute --> StateGraph
-    Worker --> StateGraph
-
-    StateGraph --> DocAgent
-    DocAgent --> ExtAgent
-    ExtAgent --> ValNode
-    ValNode --> RFAgent
-    RFAgent --> DBRepo
-
-    DocAgent --> FileStore
-    DocAgent --> VStore
-```
-
----
-
-## 3. Technology Stack
-
-| Layer | Component | Description |
+| Stage | Component | Responsibility |
 |---|---|---|
-| **Web API** | FastAPI + Uvicorn | Asynchronous Python REST API with OpenAPI documentation |
-| **Frontend** | React 18 + Vite | Analyst dashboard, document library, and analytical workspace |
-| **PDF Parsing** | PyMuPDF (fitz) | High-speed layout parsing and Markdown table extraction |
-| **Embeddings** | OpenAI Embeddings (`text-embedding-3-small`, 1536-dim) / Local MiniLM (`all-MiniLM-L6-v2`, 384-dim) | Dense vector generation for semantic cosine retrieval |
-| **Vector DB** | Qdrant / ChromaDB | Qdrant REST client with automatic persistent ChromaDB fallback |
-| **Relational DB** | SQLite (`documents.db`) / Supabase PostgreSQL | Tables for documents, metrics, evidence, red flags, jobs, and runs |
-| **Orchestration** | LangGraph / Typed State Machine | Sequential agent execution with durable job tracking |
-| **Reasoning LLM** | OpenAI `gpt-6.1-sol` (Responses API) / Mock | Structured parsing with Pydantic schemas and refusal handling |
-| **Math Engine** | Python `Decimal` | Exact accounting precision with zero floating-point drift |
+| 1 | Document Agent (`app/agents/document_agent/`) | PDF validation (up to 50 MiB), SHA-256 deduplication, PyMuPDF layout/table parsing, 350-token chunking, embeddings, vector indexing |
+| 2 | Extraction Agent (`app/agents/extraction_agent/`) | GAAP/IFRS income statement, balance sheet, cash flow mapping, normalization, and Python `Decimal` ratio calculations |
+| — | Evidence Validation (`app/orchestration/evidence.py`) | Verifies document existence, page bounds, verbatim quotes, and numeric literals; rejects ungrounded claims |
+| 3 | Red Flag Agent (`app/agents/red_flag_agent/`) | Deterministic liquidity/leverage/cash-flow rules plus narrative disclosure risk scans |
+| 4 | Research Agent (`app/agents/research_agent/`) | Multi-document citation-backed Q&A with persisted session conversation history (`ai_research_messages`) |
+| 5 | Comparison Agent (`app/agents/comparison_agent/`) | Unit-normalized peer benchmarking with currency/period mismatch warnings |
+| 6 | Report Agent (`app/agents/report_agent/`) | 5-section research dossiers (`executive_summary`, `key_financials`, `red_flags`, `company_comparison`, `outlook`), SQLite/PostgreSQL report persistence (`ai_saved_reports`), and ReportLab PDF export |
 
 ---
 
-## 4. Quick Start & Execution Guide (Windows PowerShell)
+## 2. Prerequisites
 
-### Step 1: Backend Setup & Seed Ingestion
-Open **Terminal 1**:
+- **Python 3.11+** (verified with Python 3.14 in `Engine/venv`)
+- **Node.js 20+** and **npm** (only needed if running `Frontend/` alongside `Engine/`)
+- **Optional External Services (Production Profile):**
+  - **Supabase Project** (Auth, PostgreSQL `DATABASE_URL`, and Storage bucket `financial-documents`)
+  - **Qdrant** (`http://localhost:6333` Docker container or Qdrant Cloud cluster)
+  - **OpenAI API Key** (`gpt-4o` reasoning + `text-embedding-3-small` 1536-dim embeddings)
+
+---
+
+## 3. How to Run `Engine/` (Step-by-Step)
+
+### Step 1: Create a Virtual Environment and Install Dependencies
+
+From the repository root:
+
+**Windows (PowerShell):**
 ```powershell
-# From the repository root, navigate to the backend directory
 cd Engine
-
-# Create and activate a Python virtual environment
 python -m venv venv
 .\venv\Scripts\Activate.ps1
-
-# Install / verify requirements
+python -m pip install --upgrade pip
 pip install -r requirements.txt
-
-# Copy the environment template and adjust values as needed
-copy .env.example .env
-
-# Generate realistic financial seed PDFs (5 company filings)
-python scripts\create_seed_pdfs.py
-
-# Ingest and index seed filings into the Vector Database
-python scripts\test_seed_ingestion.py
-
-# Start the FastAPI Server on port 8000
-python -m uvicorn main:app --host 127.0.0.1 --port 8000 --reload
 ```
 
-### Step 2 (Optional): Start the Durable Background Job Worker
-Open **Terminal 2**:
-```powershell
-cd Engine
-.\venv\Scripts\Activate.ps1
-
-# Start the persistent database-backed job worker
-python worker.py
-```
-
-### Step 3: Start the React + Vite Frontend
-Open **Terminal 3**:
-```powershell
-# Navigate to frontend directory (sibling of Engine)
-cd Frontend
-npm ci
-
-# Start the development server
-npm run dev
-```
-Open your browser at `http://localhost:5173`. The Vite dev server proxies `/api` to
-`http://localhost:8000`.
-
----
-
-## 5. Automated Verification Test Suite
-
-Run the full suite across Milestones 1–3 in **Terminal 4**:
-```powershell
-cd Engine
-.\venv\Scripts\Activate.ps1
-
-# Complete suite (115 tests; uses an isolated temporary database and vector index)
-python run_tests.py
-
-# Milestone 2.4 seed validation across all 5 bundled filings
-python scripts\validate_seed_documents.py
-```
-
-To run individual modules:
-```powershell
-# 1. Document Agent, Parser, Chunker, Embedder, and Vector Store
-python -m unittest tests\test_document_agent.py tests\test_parser.py tests\test_chunker.py tests\test_embedder.py tests\test_vector_store.py
-
-# 2. Database Repositories, Workspaces, Sessions, and Job Claiming
-python -m unittest tests\test_database.py
-
-# 3. Extraction Agent, Normalizer, Python Decimal Calculations, and LLM Provider
-python -m unittest tests\test_extractor.py tests\test_normalizer.py tests\test_calculations.py tests\test_llm_provider.py
-
-# 4. Red Flag Rules, Disclosure Analyzer, and Evidence Validation
-python -m unittest tests\test_red_flag_rules.py tests\test_red_flag_analyzer.py tests\test_validation.py
-
-# 5. Multi-Agent Orchestration & End-to-End Pipeline
-python -m unittest tests\test_orchestration.py tests\test_milestone2_e2e.py
-
-# 6. Milestone 2.4 evidence validation and Milestone 3 agents
-python -m unittest tests\test_m24_validation.py tests\test_m3_agents.py tests\test_audit_repairs.py
-
-# 7. Multi-Document Data Isolation & Zero Cross-Contamination Acceptance Test
-python -m unittest tests\test_multi_document_isolation.py
-```
-
----
-
-## 6. Preloaded Financial Seed Documents
-
-The system pre-populates 5 bundled corporate financial filings:
-1. **Zenith Energy Resources Corp.** (`zenith_energy_earnings_call_q4_fy25.pdf`):
-   - Q4 FY25 Earnings Call Transcript.
-   - Revenue: $8,420M, Operating Cash Flow: $2,650M, Capital Expenditure: $1,120M, Total Debt: $3,800M.
-2. **Acme Cloud Technologies, Inc.** (`acme_cloud_technologies_sec_10k_fy25.pdf` & `acme_tech_10k_fy25.pdf`):
-   - SEC Form 10-K Annual Report.
-   - Revenue: $14,300M, Gross Profit: $9,750M, Net Income: $1,184M, Total Assets: $18,600M.
-3. **Apex Financial Holdings Group** (`apex_financial_holdings_annual_report_fy25.pdf`):
-   - Annual Statutory Banking Report.
-   - Basel III CRAR: 16.8%, CET1: 13.4%, Total Assets: $94,500M, Operating Profit: $4,630M.
-4. **Infosys Limited** (`infosys_annual_report_fy24.pdf`):
-   - Integrated Annual Report 2023-24.
-   - Revenue from Operations: ₹153,670 Cr, Operating Profit: ₹31,747 Cr (20.7%), Net Profit: ₹26,248 Cr, Total Debt: 0 (Debt-free).
-
----
-
-## 7. API Endpoints Reference
-
-| Method | Path | Description |
-|---|---|---|
-| `GET` | `/health` | Live system readiness: DB, storage, vector store, embedding dimension, LLM status, worker queue |
-| `POST` | `/workspaces` | Create a named research workspace |
-| `GET` | `/workspaces` | List all research workspaces |
-| `POST` | `/workspaces/{id}/sessions` | Create a named research session within a workspace |
-| `GET` | `/workspaces/{id}/sessions` | List sessions belonging to a workspace |
-| `POST` | `/documents/upload` | Upload PDF, deduplicate by SHA-256, parse, chunk, embed, index, and queue job |
-| `GET` | `/documents` | List all ingested documents with metadata and page/chunk counts |
-| `GET` | `/documents/{id}` | Retrieve document summary by ID |
-| `GET` | `/documents/{id}/file` | Download/stream the original stored PDF binary |
-| `POST` | `/documents/seed` | Ingest and index preloaded seed company documents |
-| `POST` | `/documents/{id}/process` | Trigger sequential multi-agent analysis pipeline |
-| `GET` | `/documents/{id}/status` | Query agent processing lifecycle status |
-| `GET` | `/documents/{id}/extraction` | Retrieve extracted financial statement metrics and ratios |
-| `GET` | `/documents/{id}/red-flags` | Retrieve detected forensic red flag risk findings and citations |
-| `GET` | `/workflows/{job_id}/status`| Query execution status of a background processing job |
-| `POST` | `/search` | Semantic cosine vector retrieval with page and table filters |
-| `DELETE`| `/documents/{id}` | Safely remove document file, vectors, and database records |
-| `POST` | `/research/sessions/{id}/query` | Grounded multi-part question with citations and session context |
-| `POST` | `/research/query` | Stateless grounded research query |
-| `GET` | `/research/sessions/{id}/messages` | Persisted research conversation turns |
-| `DELETE`| `/research/sessions/{id}/messages` | Clear research session context |
-| `POST` | `/comparison` | Side-by-side company metric comparison with unit/period warnings |
-| `POST` | `/reports/generate` | Generate Executive Summary and Key Financials sections |
-
-See `docs/API_REFERENCE.md` for request/response contracts.
-
----
-
-## 8. Local Setup, Run, and Test
-
-### Backend (Windows)
-
-```powershell
-cd Engine
-python -m venv venv
-.\venv\Scripts\python.exe -m pip install -r requirements.txt
-# optional offline profile: copy .env.example to .env and set
-# EMBEDDING_PROVIDER=hashing, VECTOR_STORE_TYPE=chroma, LLM_PROVIDER=mock, STORAGE_PROVIDER=local
-.\venv\Scripts\python.exe -m uvicorn main:app --host 0.0.0.0 --port 8000
-```
-
-`python -m venv` plus the core dependencies (FastAPI, PyMuPDF, ChromaDB, SQLAlchemy) is
-sufficient for the offline profile. `sentence-transformers`/`torch` are optional; when they
-are not installed the deterministic 384-d hashing embedder is used automatically.
-
-### Frontend
-
+**macOS / Linux:**
 ```bash
-cd Frontend
-npm ci
-npm run dev
+cd Engine
+python3 -m venv venv
+source venv/bin/activate
+python -m pip install --upgrade pip
+pip install -r requirements.txt
 ```
 
-The Vite dev server proxies `/api` to `http://localhost:8000`.
+### Step 2: Configure `Engine/.env`
 
-### Tests and seed validation
+Copy the environment template inside `Engine/`:
+
+```powershell
+# Windows PowerShell
+copy .env.example .env
+```
+```bash
+# macOS / Linux
+cp .env.example .env
+```
+
+Choose one of the two configuration profiles in `Engine/.env`:
+
+#### Option A: Local / Offline Development Profile (Zero OpenAI / Qdrant Required)
+
+Uses local SQLite (`documents.db`), local filesystem storage (`uploads/`), local ChromaDB (`chroma_db/` with automatic LocalJSON fallback), offline deterministic 384-dim `hashing` embeddings, and `mock` LLM reasoning:
+
+```dotenv
+APP_ENV=development
+DEBUG=true
+PORT=8000
+
+DATABASE_URL=
+SQLITE_DB_PATH=documents.db
+
+STORAGE_PROVIDER=local
+UPLOAD_DIR=uploads
+SEED_DOCS_DIR=seed_documents
+MAX_FILE_SIZE=52428800
+
+VECTOR_STORE_TYPE=chroma
+CHROMA_DB_DIR=chroma_db
+CHROMA_COLLECTION=financial_chunks_local_minilm_v1
+
+EMBEDDING_PROVIDER=hashing
+EMBEDDING_DIMENSION=384
+
+LLM_PROVIDER=mock
+OPENAI_API_KEY=
+
+# Optional for validating user JWTs against Supabase Auth on protected endpoints
+SUPABASE_URL=
+SUPABASE_KEY=
+```
+
+> **Note on Auth in Local Mode:** `GET /`, `GET /health`, and OpenAPI docs (`/docs`) work without credentials. Protected API endpoints (`/auth/me`, `/workspaces/*`, `/documents/*`, `/search`, `/research/*`, `/comparison`, `/reports/*`) verify Supabase JWTs using `SUPABASE_URL` and `SUPABASE_KEY` (`app/api/dependencies/auth.py`). To sign in through the React UI locally, populate `SUPABASE_URL` & `SUPABASE_KEY` in `Engine/.env` and matching `VITE_SUPABASE_URL` & `VITE_SUPABASE_ANON_KEY` in `Frontend/.env`.
+
+#### Option B: Production Cloud Profile (Supabase + Qdrant + OpenAI)
+
+```dotenv
+APP_ENV=production
+DEBUG=false
+PORT=8000
+
+DATABASE_URL=postgresql+psycopg://USER:PASSWORD@HOST:PORT/DATABASE?sslmode=require
+STORAGE_PROVIDER=supabase
+SUPABASE_URL=https://YOUR_PROJECT.supabase.co
+SUPABASE_KEY=YOUR_SUPABASE_SERVICE_OR_API_KEY
+SUPABASE_STORAGE_BUCKET=financial-documents
+
+VECTOR_STORE_TYPE=qdrant
+QDRANT_URL=http://localhost:6333
+QDRANT_API_KEY=
+QDRANT_COLLECTION=financial_chunks_openai_te3small_v1
+
+EMBEDDING_PROVIDER=openai       # or 'gemini', 'sentence-transformers', 'hashing'
+EMBEDDING_MODEL=text-embedding-3-small
+EMBEDDING_DIMENSION=1536
+
+LLM_PROVIDER=openai             # or 'gemini', 'mock'
+OPENAI_API_KEY=sk-...
+GEMINI_API_KEY=                 # set if using LLM_PROVIDER=gemini / EMBEDDING_PROVIDER=gemini
+LLM_MODEL=gpt-4o                # or gemini-3.8-flash for Gemini
+LLM_REASONING_EFFORT=high
+OPENAI_ENABLE_PDF_VISION=false
+
+SEED_DOCS_DIR=seed_documents
+MAX_FILE_SIZE=52428800
+WORKER_POLL_SECONDS=3
+WORKER_MAX_RETRIES=3
+```
+
+If using PostgreSQL and managing schema versions explicitly with Alembic:
+
+```powershell
+.\venv\Scripts\python.exe -m alembic upgrade head
+```
+
+(`SupabasePostgresRepository` also ensures required tables and columns exist idempotently on startup.)
+
+### Step 3: Start the FastAPI Server
+
+From inside `Engine/`:
+
+```powershell
+.\venv\Scripts\python.exe -m uvicorn main:app --host 0.0.0.0 --port 8000 --reload
+```
+
+Or directly via `main.py`:
+
+```powershell
+.\venv\Scripts\python.exe main.py
+```
+
+Verify the server is live:
+- Health & diagnostics: <http://localhost:8000/health>
+- Interactive Swagger UI: <http://localhost:8000/docs>
+- Service root: <http://localhost:8000/>
+
+### Step 4 (Optional): Start the Durable Background Job Worker
+
+For durable background processing of `QUEUED` jobs in `ai_processing_jobs`, open a **second terminal**:
 
 ```powershell
 cd Engine
-.\venv\Scripts\python.exe run_tests.py
-.\venv\Scripts\python.exe scripts/validate_seed_documents.py
+.\venv\Scripts\python.exe worker.py
 ```
 
-The validation script writes `docs/VALIDATION_REPORT.md` and `docs/validation_report.json`.
+### Step 5 (Optional): Run the React Frontend Alongside `Engine/`
 
-### Environment variables (new in M3)
+Open a **third terminal** from the repository root:
 
-No new secret is required. Relevant settings:
+```powershell
+cd Frontend
+copy .env.example .env    # Set VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY
+npm ci                    # or: npm install
+npm run dev
+```
 
-- `EMBEDDING_PROVIDER` — `hashing` (offline), `sentence-transformers`, or `openai`
-- `VECTOR_STORE_TYPE` — `chroma`, `qdrant`, or `auto`
-- `LLM_PROVIDER` — `mock` (offline), `openai`, or `gemini`
-- Existing database/storage variables are unchanged.
+Open <http://localhost:5173>. Vite proxies `/api/*` requests to `http://localhost:8000`.
 
-Documentation: `docs/API_REFERENCE.md`, `docs/MILESTONE_2_4_AND_3_IMPLEMENTATION.md`,
-`docs/VALIDATION_REPORT.md`, `docs/IMPLEMENTATION_STATUS.md`.
+---
+
+## 4. Bundled Seed Financial Filings
+
+Four real FY25 corporate annual reports ship in `Engine/seed_documents/`:
+1. `infosys_annual_report_fy25.pdf` (Infosys Limited)
+2. `tcs_annual_report_fy25.pdf` (Tata Consultancy Services)
+3. `wipro_annual_report_fy25.pdf` (Wipro Limited)
+4. `hcltech_annual_report_fy25.pdf` (HCL Technologies)
+
+Default `MAX_FILE_SIZE` is `52428800` bytes (`50 MiB`), which accommodates all four seed reports (largest file: `tcs_annual_report_fy25.pdf` at ~22.8 MiB).
+
+To ingest seed filings via CLI:
+
+```powershell
+cd Engine
+.\venv\Scripts\python.exe scripts\test_seed_ingestion.py
+```
+
+Or via API (with a valid Bearer token): `POST /documents/seed`.
+
+---
+
+## 5. Running Tests & Verification Suites
+
+All test suites isolate themselves using temporary SQLite databases, upload directories, and vector collections so they never modify `documents.db` or `seed_documents/`.
+
+```powershell
+cd Engine
+
+# Full Engine/tests/ suite (124 tests)
+.\venv\Scripts\python.exe run_tests.py
+
+# Equivalent pytest run across Engine/tests/
+.\venv\Scripts\python.exe -m pytest tests -q
+
+# End-to-end project check runner (24 checks: syntax, security/isolation suites,
+# Qdrant/vector isolation, Report Agent, PDF export, seed PDFs, Frontend Vite build)
+.\venv\Scripts\python.exe test_final.py
+
+# Python bytecode syntax check
+.\venv\Scripts\python.exe -m compileall -q app
+```
+
+Run individual test modules with `unittest`:
+
+```powershell
+.\venv\Scripts\python.exe -m unittest tests.test_database -v
+.\venv\Scripts\python.exe -m unittest tests.test_m24_validation -v
+.\venv\Scripts\python.exe -m unittest tests.test_m3_agents -v
+.\venv\Scripts\python.exe -m unittest tests.test_postgres_and_worker_parity -v
+.\venv\Scripts\python.exe test_vector_isolation.py
+```
+
+---
+
+## 6. Key API Endpoints
+
+Except for `/`, `/health`, and `/docs`, all endpoints require `Authorization: Bearer <Supabase JWT>`.
+
+| Category | Method | Endpoint | Purpose |
+|---|---|---|---|
+| System | `GET` | `/health` | Live readiness & diagnostics (`database`, `storage`, `vector_store`, `embedding_engine`, `llm_engine`, `worker_queue`) |
+| Auth | `GET` | `/auth/me` | Return authenticated Supabase user profile |
+| Workspaces | `POST` | `/workspaces/default` | Get or provision caller's default workspace |
+| Workspaces | `POST`, `GET` | `/workspaces`, `/workspaces/{workspace_id}` | Create, list, or inspect owned workspaces |
+| Sessions | `POST`, `GET` | `/workspaces/{workspace_id}/sessions` | Create or list research sessions in an owned workspace |
+| Sessions | `GET`, `PATCH`, `DELETE`, `POST` | `/sessions/{session_id}`, `/sessions/{session_id}/duplicate` | Inspect, rename, delete, or duplicate owned sessions |
+| Documents | `POST`, `GET`, `DELETE` | `/documents/upload`, `/sessions/{session_id}/documents/upload`, `/documents`, `/documents/{document_id}`, `/documents/{document_id}/file` | Upload PDFs, list owned filings, stream PDF binary, or delete owned filings & vectors |
+| Seed Docs | `POST` | `/documents/seed` | Ingest bundled `seed_documents/*.pdf` into caller's default workspace and queue processing |
+| Pipeline | `POST`, `GET` | `/documents/{document_id}/process`, `/documents/process`, `/documents/{document_id}/status`, `/workflows/{run_id}/status` | Execute multi-agent pipeline and inspect job/stage status |
+| Extraction & Risks | `GET` | `/documents/{document_id}/extraction`, `/documents/{document_id}/red-flags` | Retrieve verified financial metrics (`Decimal`) and forensic findings |
+| Semantic Search | `POST` | `/search` | Ownership-filtered semantic chunk retrieval (`is_table`, `top_k`) |
+| Research Agent | `POST`, `GET`, `DELETE` | `/research/sessions/{session_id}/query`, `/research/query`, `/research/sessions/{session_id}/messages` | Grounded Q&A and session conversation history |
+| Comparison | `POST` | `/comparison` | Multi-company unit-normalized financial comparison |
+| Report Agent | `POST`, `GET`, `PATCH`, `DELETE` | `/reports/generate`, `/reports/export/pdf`, `/reports`, `/reports/{report_id}`, `/reports/{report_id}/pdf` | Generate 5-section dossiers, persist/rename/delete saved reports, and export ReportLab PDFs |
+
+For deeper technical details, see [docs/API_REFERENCE.md](docs/API_REFERENCE.md), [docs/IMPLEMENTATION_STATUS.md](docs/IMPLEMENTATION_STATUS.md), and [../docs/handoff/ARCHITECTURE_AND_DATA_FLOW.md](../docs/handoff/ARCHITECTURE_AND_DATA_FLOW.md).

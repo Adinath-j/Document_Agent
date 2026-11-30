@@ -314,7 +314,7 @@ class OpenAILLMProvider(LLMProviderInterface):
             payload["temperature"] = temperature
             payload["max_tokens"] = max_tokens
 
-        max_retries = 3
+        max_retries = 5
         backoff = 1.0
         last_error = None
 
@@ -380,51 +380,130 @@ class OpenAILLMProvider(LLMProviderInterface):
 class GeminiLLMProvider(LLMProviderInterface):
     """Google Gemini cloud LLM provider via REST API."""
 
-    def __init__(self, api_key: str, model: str = "gemini-1.5-flash"):
+    DEFAULT_MODEL = "gemini-3.8-flash"
+
+    def __init__(self, api_key: str, model: str = DEFAULT_MODEL):
         self.api_key = api_key
-        self.model = model
-        self.endpoint = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+        self.model = model or self.DEFAULT_MODEL
+        self.endpoint = (
+            f"https://generativelanguage.googleapis.com/v1beta/models/{self.model}:generateContent"
+        )
 
     def generate(
         self,
         prompt: str,
         system_instruction: Optional[str] = None,
         temperature: float = 0.0,
-        max_tokens: int = 2000,
+        max_tokens: int = 4000,
     ) -> LLMResponse:
-        headers = {"Content-Type": "application/json"}
-        contents = [{"parts": [{"text": prompt}]}]
+        headers = {
+            "Content-Type": "application/json",
+            "x-goog-api-key": self.api_key,
+        }
+        generation_config: Dict[str, Any] = {
+            "maxOutputTokens": max_tokens,
+            "responseMimeType": "application/json",
+        }
+        lowered_model = self.model.lower()
+        # Gemini 3.x / 4.x models enable dynamic thinking by default (often HIGH);
+        # use LOW thinkingLevel with adequate token headroom and omit deprecated sampling temperature.
+        if lowered_model.startswith(("gemini-3", "gemini-4")):
+            generation_config["maxOutputTokens"] = max(max_tokens, 2048)
+            generation_config["thinkingConfig"] = {"thinkingLevel": "LOW"}
+        else:
+            generation_config["temperature"] = temperature
+
         body: Dict[str, Any] = {
-            "contents": contents,
-            "generationConfig": {
-                "temperature": temperature,
-                "maxOutputTokens": max_tokens,
-                "responseMimeType": "application/json",
-            },
+            "contents": [{"role": "user", "parts": [{"text": prompt}]}],
+            "generationConfig": generation_config,
         }
         if system_instruction:
             body["systemInstruction"] = {"parts": [{"text": system_instruction}]}
 
-        url = f"{self.endpoint}?key={self.api_key}"
-        with httpx.Client(timeout=30.0) as client:
-            resp = client.post(url, headers=headers, json=body)
-            if resp.status_code != 200:
+        max_retries = 3
+        backoff = 1.0
+        last_error: Optional[Exception] = None
+
+        for attempt in range(max_retries):
+            try:
+                with httpx.Client(timeout=25.0) as client:
+                    resp = client.post(self.endpoint, headers=headers, json=body)
+
+                if resp.status_code == 200:
+                    data = resp.json()
+                    candidates = data.get("candidates") or []
+                    if not candidates:
+                        block_reason = (data.get("promptFeedback") or {}).get("blockReason")
+                        raise RuntimeError(
+                            f"Gemini returned no candidates (blockReason={block_reason})."
+                        )
+                    parts = (candidates[0].get("content") or {}).get("parts") or []
+                    text_parts = [
+                        p.get("text", "")
+                        for p in parts
+                        if isinstance(p, dict) and p.get("text") and not p.get("thought")
+                    ]
+                    text_out = "".join(text_parts).strip()
+                    if not text_out:
+                        finish_reason = candidates[0].get("finishReason")
+                        raise ValueError(
+                            f"Received empty completion content from Gemini (finishReason={finish_reason})."
+                        )
+                    return LLMResponse(content=text_out, raw_response=data)
+
+                if resp.status_code in (429, 500, 502, 503, 504):
+                    logger.warning(
+                        "Gemini API transient error (%d) on attempt %d/%d. Backing off %.1fs...",
+                        resp.status_code,
+                        attempt + 1,
+                        max_retries,
+                        backoff,
+                    )
+                    import time
+                    time.sleep(backoff)
+                    backoff *= 2.0
+                    last_error = RuntimeError(f"Gemini API error ({resp.status_code}): {resp.text}")
+                    continue
+
+                if resp.status_code in (401, 403):
+                    raise ValueError(f"Invalid Gemini API credentials ({resp.status_code}): {resp.text}")
+
                 raise RuntimeError(f"Gemini API request failed ({resp.status_code}): {resp.text}")
-            data = resp.json()
-            candidate = data.get("candidates", [{}])[0]
-            text = candidate.get("content", {}).get("parts", [{}])[0].get("text", "{}")
-            return LLMResponse(content=text, raw_response=data)
+
+            except (httpx.TimeoutException, httpx.NetworkError) as net_err:
+                logger.warning("Network error connecting to Gemini API: %s. Retrying...", net_err)
+                import time
+                time.sleep(backoff)
+                backoff *= 2.0
+                last_error = net_err
+
+        raise RuntimeError(f"Gemini API invocation failed after {max_retries} retries: {last_error}")
+
+
+def _resolve_gemini_model(configured_model: Optional[str]) -> str:
+    """Resolve a valid Gemini model name when an OpenAI default remains in .env."""
+    model = (configured_model or "").strip()
+    lowered = model.lower()
+    if not model or lowered.startswith(("gpt-", "o1", "o3", "o4")):
+        if model:
+            logger.warning(
+                "LLM_PROVIDER=gemini with OpenAI model '%s'; defaulting to %s.",
+                model,
+                GeminiLLMProvider.DEFAULT_MODEL,
+            )
+        return GeminiLLMProvider.DEFAULT_MODEL
+    return model
 
 
 def get_llm_provider() -> LLMProviderInterface:
     """Factory instantiating the active LLM provider based on environment configuration."""
     settings = get_settings()
     llm_provider = getattr(settings, "llm_provider", "openai").lower()
-    api_key = getattr(settings, "openai_api_key", None) or getattr(settings, "llm_api_key", None)
     model = getattr(settings, "llm_model", "gpt-4o")
     reasoning_effort = getattr(settings, "llm_reasoning_effort", "high")
 
     if llm_provider == "openai":
+        api_key = getattr(settings, "openai_api_key", None) or getattr(settings, "llm_api_key", None)
         if api_key:
             return OpenAILLMProvider(
                 api_key=api_key,
@@ -441,12 +520,56 @@ def get_llm_provider() -> LLMProviderInterface:
         return MockLLMProvider()
 
     elif llm_provider == "gemini":
-        if api_key:
-            return GeminiLLMProvider(api_key=api_key, model=model or "gemini-1.5-flash")
-        logger.warning("LLM_PROVIDER=gemini requested but no API key provided. Using MockLLMProvider.")
+        gemini_key = getattr(settings, "gemini_api_key", None) or getattr(settings, "llm_api_key", None)
+        if gemini_key:
+            return GeminiLLMProvider(api_key=gemini_key, model=_resolve_gemini_model(model))
+        if getattr(settings, "app_env", "development") == "production":
+            raise ValueError(
+                "GEMINI_API_KEY is required when LLM_PROVIDER=gemini in production environment."
+            )
+        logger.warning("LLM_PROVIDER=gemini requested but GEMINI_API_KEY is not set. Using MockLLMProvider.")
         return MockLLMProvider()
 
     # Default to deterministic mock provider for zero-credential offline reliability
     logger.debug("Active LLM provider: MockLLMProvider (offline deterministic mode)")
     return MockLLMProvider()
+
+
+def get_research_llm_provider() -> LLMProviderInterface:
+    """Instantiate the LLM provider dedicated to interactive research chat.
+
+    Allows isolating Gemini strictly to conversational Q&A while document extraction
+    and risk analysis continue using the configured ``LLM_PROVIDER`` method.
+    """
+    settings = get_settings()
+    chat_provider = (getattr(settings, "research_llm_provider", "auto") or "auto").strip().lower()
+    chat_model = getattr(settings, "research_llm_model", None) or getattr(settings, "llm_model", "")
+    gemini_key = getattr(settings, "gemini_api_key", None) or getattr(settings, "llm_api_key", None)
+    openai_key = getattr(settings, "openai_api_key", None) or getattr(settings, "llm_api_key", None)
+
+    if chat_provider == "mock":
+        return MockLLMProvider()
+
+    if chat_provider == "gemini" or (
+        chat_provider == "auto"
+        and gemini_key
+        and (getattr(settings, "llm_provider", "openai") or "openai").lower() != "mock"
+    ):
+        if gemini_key:
+            return GeminiLLMProvider(api_key=gemini_key, model=_resolve_gemini_model(chat_model))
+        logger.warning("RESEARCH_LLM_PROVIDER=gemini requested without GEMINI_API_KEY; falling back to MockLLMProvider.")
+        return MockLLMProvider()
+
+    if chat_provider == "openai":
+        if openai_key:
+            return OpenAILLMProvider(
+                api_key=openai_key,
+                model=chat_model or "gpt-4o",
+                reasoning_effort=getattr(settings, "llm_reasoning_effort", "high"),
+                base_url=getattr(settings, "openai_base_url", "https://api.openai.com/v1"),
+            )
+        logger.warning("RESEARCH_LLM_PROVIDER=openai requested without OPENAI_API_KEY; falling back to MockLLMProvider.")
+        return MockLLMProvider()
+
+    return get_llm_provider()
 

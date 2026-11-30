@@ -199,11 +199,17 @@ export default function ResearchWorkspace({
 
     try {
       setPipelineProgressMsg("Document Agent: Ingesting & Verifying Chunks...");
+      const sessionDocIds = new Set(
+        (session?.documents || []).map((d) => (typeof d === "string" ? d : d?.id)).filter(Boolean)
+      );
+      const isInActiveSession = Boolean(
+        session?.id && (selectedDoc.sessionId === session.id || sessionDocIds.has(selectedDoc.id))
+      );
       const result = await api.processDocument({
         document_id: selectedDoc.id,
         filename: selectedDoc.name,
         workspace_id: selectedDoc.workspaceId || "default-workspace",
-        session_id: session?.id || undefined
+        session_id: isInActiveSession ? session.id : undefined
       });
 
       setPipelineProgressMsg("Extraction & Red Flag Agents Completed!");

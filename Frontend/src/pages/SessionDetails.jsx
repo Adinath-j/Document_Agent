@@ -100,6 +100,11 @@ export default function SessionDetails({
 
   const primaryCompany =
     SEED_COMPANIES[session.companyIds?.[0]] || SEED_COMPANIES.INFY;
+  const sessionDocs = session.documents || [];
+  const docCount = sessionDocs.length;
+  const allIndexed =
+    docCount > 0 &&
+    sessionDocs.every((d) => d.indexed || d.processing_status === "COMPLETED");
 
   function handleOpenEdit() {
     setEditTitle(session.title || "");
@@ -299,21 +304,30 @@ export default function SessionDetails({
                             <strong className="block text-xs truncate max-w-[210px]" title={doc.name}>
                               {doc.name}
                             </strong>
-                            <span className="text-[11px] text-muted">{doc.size || "18.4 MB"} • {doc.company || primaryCompany.ticker}</span>
+                            <span className="text-[11px] text-muted">
+                              {doc.size ? `${doc.size} • ` : ""}
+                              {doc.company || session.company || "Uploaded PDF"}
+                            </span>
                           </div>
                         </div>
                       </TableCell>
                       <TableCell>
-                        <span className="text-xs font-mono">{doc.pages || primaryCompany.pageCount}</span>
+                        <span className="text-xs font-mono">{doc.pages ?? "—"}</span>
                       </TableCell>
                       <TableCell align="right" numeric>
                         <span className="text-xs font-mono font-semibold">
-                          {(doc.chunks || primaryCompany.chunkCount).toLocaleString()}
+                          {doc.chunks !== undefined && doc.chunks !== null
+                            ? Number(doc.chunks).toLocaleString()
+                            : "—"}
                         </span>
                       </TableCell>
                       <TableCell>
-                        <Badge variant="success" size="sm" dot>
-                          {doc.status || "Indexed"}
+                        <Badge
+                          variant={doc.indexed || doc.status === "Indexed" ? "success" : "primary"}
+                          size="sm"
+                          dot
+                        >
+                          {doc.status || (doc.indexed ? "Indexed" : doc.processing_status || "Queued")}
                         </Badge>
                       </TableCell>
                     </TableRow>
@@ -391,22 +405,41 @@ export default function SessionDetails({
 
         <div className="fin-agents-grid mt-4">
           {AGENT_PIPELINE_STAGES.map((agent) => {
-            const isCompleted = true;
+            const stageLabel =
+              docCount === 0
+                ? "Pending"
+                : allIndexed
+                  ? "Ready"
+                  : "In Progress";
+            const stageVariant =
+              docCount === 0
+                ? "outline"
+                : allIndexed
+                  ? "success"
+                  : "primary";
+            const stageStat =
+              docCount === 0
+                ? "Awaiting filing upload"
+                : allIndexed
+                  ? `${docCount} filing(s) indexed`
+                  : `${docCount} filing(s) attached`;
             return (
               <Card key={agent.id} className="fin-agent-status-card" hover>
                 <CardContent>
                   <div className="flex-row justify-between items-center">
                     <strong className="text-sm">{agent.name}</strong>
-                    <Badge variant="success" size="sm" dot>
-                      Completed
+                    <Badge variant={stageVariant} size="sm" dot={docCount > 0}>
+                      {stageLabel}
                     </Badge>
                   </div>
                   <p className="text-xs text-muted mt-2 leading-relaxed line-clamp-2">
                     {agent.role}
                   </p>
                   <div className="agent-card-stat mt-3">
-                    <span className="text-[11px] font-mono text-muted">{agent.stats}</span>
-                    <span className="text-[11px] font-mono text-teal">{agent.duration}</span>
+                    <span className="text-[11px] font-mono text-muted">{stageStat}</span>
+                    <span className="text-[11px] font-mono text-teal">
+                      {docCount === 0 ? "Idle" : allIndexed ? "Live" : "Queued"}
+                    </span>
                   </div>
                 </CardContent>
               </Card>
@@ -453,7 +486,9 @@ export default function SessionDetails({
               </div>
 
               <div className="flex-row items-center gap-2 mt-3 sm:mt-0">
-                <Badge variant="success" size="sm">PDF Ready</Badge>
+                <Badge variant={docCount > 0 ? "success" : "outline"} size="sm">
+                  {docCount > 0 ? "Ready for Report" : "Awaiting Filings"}
+                </Badge>
                 <Button
                   variant="outline"
                   size="sm"
@@ -461,7 +496,7 @@ export default function SessionDetails({
                   iconPosition="right"
                   onClick={onNavigateToReports}
                 >
-                  Read Dossier
+                  {docCount > 0 ? "Generate / Read Dossier" : "Open Reports"}
                 </Button>
               </div>
             </div>

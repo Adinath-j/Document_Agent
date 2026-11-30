@@ -1,7 +1,10 @@
 import sqlite3
 from app.config import get_settings
+from app.infrastructure.database import SQLiteRepository
 
-conn = sqlite3.connect(str(get_settings().sqlite_db_path))
+settings = get_settings()
+SQLiteRepository(db_path=settings.sqlite_db_path)
+conn = sqlite3.connect(str(settings.sqlite_db_path))
 
 queries = {
     "Document ownership": """

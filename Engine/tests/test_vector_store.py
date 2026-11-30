@@ -17,6 +17,8 @@ class TestVectorStore(unittest.TestCase):
             {
                 "chunk_id": "test-doc-1-c1",
                 "document_id": "test-doc-1",
+                "user_id": "user-vec-1",
+                "workspace_id": "ws-vec-1",
                 "filename": "test_financials.pdf",
                 "page_number": 2,
                 "page_chunk_index": 1,
@@ -27,6 +29,8 @@ class TestVectorStore(unittest.TestCase):
             {
                 "chunk_id": "test-doc-1-c2",
                 "document_id": "test-doc-1",
+                "user_id": "user-vec-1",
+                "workspace_id": "ws-vec-1",
                 "filename": "test_financials.pdf",
                 "page_number": 3,
                 "page_chunk_index": 1,
@@ -44,7 +48,15 @@ class TestVectorStore(unittest.TestCase):
         # Query for cloud revenue
         query = "How much was the cloud revenue?"
         query_emb = generate_embeddings([query])[0]
-        results = self.store.search_chunks(query_emb, top_k=2)
+        results = self.store.search_chunks(
+            query_emb,
+            top_k=2,
+            filters={
+                "user_id": "user-vec-1",
+                "workspace_id": "ws-vec-1",
+                "document_id": "test-doc-1",
+            },
+        )
 
         self.assertGreaterEqual(len(results), 1)
         top_match = results[0]

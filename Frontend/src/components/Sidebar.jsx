@@ -10,6 +10,9 @@ import {
   AlertTriangle,
   TrendingUp,
   Search,
+  Bot,
+  FileCheck2,
+  Settings,
   ChevronLeft,
   ChevronRight
 } from "lucide-react";
@@ -96,6 +99,27 @@ export const NAVIGATION_ITEMS = [
     page: "Analysis",
     tab: "ingestion",
     matchPages: ["Semantic Search", "Vector Search"]
+  },
+  {
+    id: "research_agent",
+    label: "AI Research",
+    icon: Bot,
+    page: "Research",
+    matchPages: ["Research", "Conversational Research", "Research Agent", "Comparison Agent"]
+  },
+  {
+    id: "report_agent",
+    label: "Research Reports",
+    icon: FileCheck2,
+    page: "Reports",
+    matchPages: ["Reports", "Research Reports", "Report Agent", "PDF Export"]
+  },
+  {
+    id: "settings",
+    label: "Orchestration & Settings",
+    icon: Settings,
+    page: "Settings",
+    matchPages: ["Settings", "Orchestration", "System Diagnostics"]
   }
 ];
 
@@ -106,7 +130,9 @@ export default function Sidebar({
   analysisTab = "extraction",
   setPage,
   collapsed,
-  onToggleCollapse
+  onToggleCollapse,
+  mobileOpen = false,
+  onCloseMobile
 }) {
   function isItemActive(item) {
     if (item.id === "dashboard") {
@@ -139,6 +165,15 @@ export default function Sidebar({
     if (item.id === "semantic_search") {
       return activePage === "Analysis" && analysisTab === "ingestion";
     }
+    if (item.id === "research_agent") {
+      return activePage === "Research";
+    }
+    if (item.id === "report_agent") {
+      return activePage === "Reports";
+    }
+    if (item.id === "settings") {
+      return activePage === "Settings";
+    }
     return item.matchPages?.includes(activePage);
   }
 
@@ -146,10 +181,13 @@ export default function Sidebar({
     if (setPage) {
       setPage(item.id, item.subview, item.tab);
     }
+    if (onCloseMobile) {
+      onCloseMobile();
+    }
   }
 
   return (
-    <aside className={`fin-sidebar ${collapsed ? "collapsed" : ""}`}>
+    <aside className={`fin-sidebar ${collapsed ? "collapsed" : ""} ${mobileOpen ? "mobile-open" : ""}`}>
       {/* Sleek Minimal Brand */}
       <div
         className="fin-brand"

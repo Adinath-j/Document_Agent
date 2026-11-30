@@ -1,4 +1,7 @@
+import os
 from unittest.mock import Mock, patch
+
+os.environ["RESEARCH_LLM_PROVIDER"] = "mock"
 
 from app.agents.research_agent.service import (
     ResearchAgentService

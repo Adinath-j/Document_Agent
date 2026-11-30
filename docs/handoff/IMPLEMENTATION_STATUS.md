@@ -1,14 +1,14 @@
 # IMPLEMENTATION STATUS & MILESTONE VERIFICATION
 
-> **Update (2026-11-21):** Milestone 2.4 and Milestone 3 are now implemented. The
-> authoritative, current status is `Engine/docs/IMPLEMENTATION_STATUS.md`; see also
-> `Engine/docs/MILESTONE_2_4_AND_3_IMPLEMENTATION.md`, `Engine/docs/API_REFERENCE.md`,
-> and `Engine/docs/VALIDATION_REPORT.md`. The matrix below is retained as the
-> November 12 baseline audit and its M3 rows are superseded.
+> **Update (2026-11-29):** All four milestones (M1–M4) are now complete across backend,
+> PostgreSQL/SQLite persistence, Qdrant/ChromaDB ownership isolation, Report Agent +
+> ReportLab PDF export, and Frontend React UI (`ReportView`, Supabase Auth client, navigation).
+> The authoritative status summary is [`Engine/docs/IMPLEMENTATION_STATUS.md`](../../Engine/docs/IMPLEMENTATION_STATUS.md);
+> see also `Engine/docs/MILESTONE_2_4_AND_3_IMPLEMENTATION.md`, `Engine/docs/API_REFERENCE.md`,
+> and `Engine/docs/VALIDATION_REPORT.md`.
 
-**Document Version:** 1.0.0  
-**Generated Date:** November 12, 2026  
-**Auditor:** Senior Software Architect  
+**Document Version:** 2.0.0  
+**Generated Date:** November 29, 2026  
 **Scope:** Milestone Classification, Verification Evidence, Test Suite Audit
 
 ---
@@ -26,7 +26,7 @@ Every capability across the four defined project milestones has been inspected a
 | **M1** | Token-Aware Chunking | **Complete & Verified** | 350-token structure-aware chunking preserving table markdown | `app/infrastructure/document_processing/chunker.py` |
 | **M1** | Vector Embedding Generation | **Complete & Verified** | SentenceTransformers (384d) & OpenAI (1536d) tested | `app/infrastructure/document_processing/embedder.py` |
 | **M1** | Vector Indexing & Search | **Complete & Verified** | ChromaDB & Qdrant similarity search tested with metadata filters | `app/infrastructure/vector_store/` |
-| **M1** | Seed Document Ingestion | **Complete & Verified** | 5 seed corporate PDF filings preloaded, indexed, and queryable | `seed_documents/`, `scripts/test_seed_ingestion.py` |
+| **M1** | Seed Document Ingestion | **Complete & Verified** | 4 FY25 annual report PDFs (Infosys, TCS, Wipro, HCLTech) + `50 MiB` upload cap | `Engine/seed_documents/`, `test_seed_documents.py` |
 | **M2** | Income Statement Extraction | **Complete & Verified** | Extracts Revenue, OpIncome, NetIncome, EBITDA, EPS | `app/agents/extraction_agent/extractor.py` |
 | **M2** | Balance Sheet Extraction | **Complete & Verified** | Extracts Assets, Liabilities, Equity, Debt, Cash | `app/agents/extraction_agent/extractor.py` |
 | **M2** | Cash Flow Statement Extraction| **Complete & Verified** | Extracts Operating Cash Flow, CapEx, Free Cash Flow | `app/agents/extraction_agent/extractor.py` |
@@ -36,29 +36,32 @@ Every capability across the four defined project milestones has been inspected a
 | **M2** | Deterministic Red Flag Rules | **Complete & Verified** | Leverage, Liquidity, Profitability, Cash Flow Divergence rules | `app/agents/red_flag_agent/rule_engine.py` |
 | **M2** | Narrative Disclosure Risk Scan | **Complete & Verified** | Auditor Qualifications, Going Concern, Accounting Restatements | `app/agents/red_flag_agent/analyzer.py` |
 | **M2** | Multi-Agent Orchestration | **Complete & Verified** | Sequential pipeline coordinates Doc $\rightarrow$ Ext $\rightarrow$ Val $\rightarrow$ RedFlag $\rightarrow$ DB | `app/orchestration/workflow.py` |
-| **M2** | Durable Worker Processing | **Complete & Verified** | `worker.py` polls `ai_processing_jobs` via `FOR UPDATE SKIP LOCKED` | `worker.py` |
-| **M2** | Seed Pipeline Validation | **Complete & Verified** | 5/5 seed documents executed through pipeline end-to-end | `scripts/verify_milestone2_pipeline.py` |
-| **M3** | Comparison Agent | **Planned / Deferred** | Intended for cross-company peer group benchmarking | Scheduled for Milestone 3 |
-| **M3** | Conversational Research Agent | **Planned / Deferred** | Multi-part query reasoning grounded in indexed documents | Scheduled for Milestone 3 |
-| **M3** | Interactive Research Chat UI | **Partially Implemented** | UI shell exists in `src/pages/ConversationalResearch.jsx` | Connected to mock research chat data; needs backend M3 |
-| **M4** | Analyst PDF Report Generation | **Planned / Deferred** | Automated PDF report compilation | Scheduled for Milestone 4 |
+| **M2** | Durable Worker Processing | **Complete & Verified** | `worker.py` polls `ai_processing_jobs` with `user_id` ownership verification | `worker.py` |
+| **M3** | Comparison Agent | **Complete & Verified** | Unit-normalized peer benchmarking & missing-metric reporting | `app/agents/comparison_agent/service.py` |
+| **M3** | Conversational Research Agent | **Complete & Verified** | Multi-document grounded Q&A with verbatim citations & persisted chat history | `app/agents/research_agent/service.py` |
+| **M3** | Interactive Research Chat UI | **Complete & Verified** | `ConversationalResearch.jsx` wired to `/research/*` + Supabase Auth | `Frontend/src/pages/ConversationalResearch.jsx` |
+| **M4** | 5-Section Executive Reports | **Complete & Verified** | Executive Summary, Key Financials, Red Flags, Company Comparison, Outlook | `app/agents/report_agent/service.py` |
+| **M4** | Analyst PDF Export & Persistence| **Complete & Verified** | ReportLab PDF export + SQLite & PostgreSQL `ai_saved_reports` persistence | `pdf_exporter.py`, `report_repository.py`, `Frontend/src/pages/ReportView.jsx` |
+| **M4** | Multi-Tenant Isolation & Auth | **Complete & Verified** | `*_user_*` parity on SQLite & Postgres, Qdrant ownership filters, Supabase client | `repository.py`, `qdrant.py`, `Frontend/src/lib/supabase.js` |
 
 ---
 
 ## 2. Automated Test Suite Verification
 
-The backend test suite located in `Engine/tests` executes 72 comprehensive tests covering all critical components:
+The backend test suite located in `Engine/tests` executes 124 tests via `run_tests.py` (and `pytest tests`), alongside 24 top-level security, integration, seed, and Frontend build checks via `test_final.py`:
 
-```bash
-cd Engine; .\venv\Scripts\python.exe -m unittest discover tests -p "test_*.py" -v
+```powershell
+cd Engine; .\venv\Scripts\python.exe run_tests.py
+cd Engine; .\venv\Scripts\python.exe test_final.py
 ```
 
 ```text
-Ran 72 tests in 45.863s
-OK (0 failures, 0 errors)
+run_tests.py : Total Tests Run: 124 | Failures: 0 | Errors: 0 | Skipped: 0
+pytest tests : 124 passed
+test_final.py: Total checks: 24 | Passed: 24 | Failed: 0 | ALL CONFIGURED CHECKS PASSED
 ```
 
-### Detailed Test Module Breakdown:
+### Detailed Test Module Breakdown (Original Baseline + Additions):
 1. `test_calculations.py` (10 tests, OK):
    - Python `Decimal` ratio computations: `current_ratio`, `debt_to_equity`, `free_cash_flow`, `gross_margin`, `operating_margin`, `net_profit_margin`, `return_on_equity`, `yoy_growth`, `to_decimal`, `compute_all_ratios_integration`.
 2. `test_chunker.py` (3 tests, OK):
@@ -88,7 +91,7 @@ OK (0 failures, 0 errors)
 14. `test_red_flag_rules.py` (5 tests, OK):
     - Deficient current ratio ($< 1.0$), excessive debt-to-equity ($> 2.0$), cash flow divergence (net income positive but operating cash flow negative), pristine financials emit zero false alarms.
 15. `test_validation.py` (3 tests, OK):
-    - Rejects empty files (0 bytes), non-PDF extensions, and oversized files ($> 22\text{ MB}$).
+    - Rejects empty files (0 bytes), non-PDF extensions, and oversized files ($> 50\text{ MB}$).
 16. `test_vector_store.py` (3 tests, OK):
     - Qdrant health probe, ChromaDB upsert & similarity search, vector count verification.
 17. `test_audit_repairs.py` (5 tests, OK):

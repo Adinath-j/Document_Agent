@@ -21,25 +21,27 @@ class TestDatabaseRepository(unittest.TestCase):
             pass
 
     def test_workspace_lifecycle(self):
-        ws = self.repo.create_workspace(
+        ws = self.repo.create_user_workspace(
+            user_id="user-db-1",
             name="Vidzai Financial Lab",
             description="Infosys Springboard Workspace",
         )
         self.assertIsNotNone(ws["workspace_id"])
         self.assertEqual(ws["name"], "Vidzai Financial Lab")
 
-        fetched = self.repo.get_workspace(ws["workspace_id"])
+        fetched = self.repo.get_user_workspace(ws["workspace_id"], user_id="user-db-1")
         self.assertIsNotNone(fetched)
         self.assertEqual(fetched["name"], "Vidzai Financial Lab")
+        self.assertIsNone(self.repo.get_user_workspace(ws["workspace_id"], user_id="user-other"))
 
-        all_ws = self.repo.list_workspaces()
-        # Default workspace + new workspace
-        self.assertGreaterEqual(len(all_ws), 2)
+        all_ws = self.repo.list_user_workspaces("user-db-1")
+        self.assertEqual(len(all_ws), 1)
 
     def test_research_session_lifecycle(self):
-        ws = self.repo.create_workspace(name="Equity Research")
-        session = self.repo.create_session(
+        ws = self.repo.create_user_workspace(user_id="user-db-2", name="Equity Research")
+        session = self.repo.create_user_session(
             workspace_id=ws["workspace_id"],
+            user_id="user-db-2",
             title="Q4 IT Sector Benchmarking",
             description="Comparing Indian IT majors",
         )
@@ -51,6 +53,7 @@ class TestDatabaseRepository(unittest.TestCase):
         doc_data = {
             "document_id": "test-doc-abc",
             "workspace_id": ws["workspace_id"],
+            "user_id": "user-db-2",
             "sha256": "abcdef1234567890abcdef1234567890abcdef1234567890abcdef1234567890",
             "filename": "q4_report.pdf",
             "stored_filename": "test-doc-abc.pdf",
@@ -66,9 +69,12 @@ class TestDatabaseRepository(unittest.TestCase):
         self.assertIn("test-doc-abc", session_docs)
 
     def test_duplicate_document_lookup_by_sha256(self):
+        ws = self.repo.create_user_workspace(user_id="user-db-3", name="Hash Workspace")
         file_hash = "11223344556677889900aabbccddeeff11223344556677889900aabbccddeeff"
         doc_data = {
             "document_id": "doc-unique-1",
+            "workspace_id": ws["workspace_id"],
+            "user_id": "user-db-3",
             "sha256": file_hash,
             "filename": "filing.pdf",
             "stored_filename": "doc-unique-1.pdf",
@@ -77,13 +83,17 @@ class TestDatabaseRepository(unittest.TestCase):
         }
         self.repo.create_document(doc_data)
 
-        duplicate = self.repo.get_document_by_sha256(file_hash)
+        duplicate = self.repo.get_user_document_by_sha256(file_hash, "user-db-3")
         self.assertIsNotNone(duplicate)
         self.assertEqual(duplicate["document_id"], "doc-unique-1")
+        self.assertIsNone(self.repo.get_user_document_by_sha256(file_hash, "user-other"))
 
     def test_milestone2_repository_methods(self):
+        ws = self.repo.create_user_workspace(user_id="user-db-4", name="M2 Workspace")
         doc_data = {
             "document_id": "doc-m2-repo-test",
+            "workspace_id": ws["workspace_id"],
+            "user_id": "user-db-4",
             "sha256": "abcdef998877665544332211aabbccddeeff00112233445566778899aabbccdd",
             "filename": "m2_report.pdf",
             "stored_filename": "doc-m2-repo-test.pdf",
@@ -151,8 +161,11 @@ class TestDatabaseRepository(unittest.TestCase):
 
     def test_add_document_to_session_missing_session_raises(self):
         """Task 7 Requirement: Verify adding document to a missing research session raises ValueError."""
+        ws = self.repo.create_user_workspace(user_id="user-db-5", name="FK Doc Workspace")
         doc_data = {
             "document_id": "doc-fk-test-1",
+            "workspace_id": ws["workspace_id"],
+            "user_id": "user-db-5",
             "sha256": "aabbccddeeff00112233445566778899aabbccddeeff00112233445566778899",
             "filename": "fk_test.pdf",
             "stored_filename": "doc-fk-test-1.pdf",
@@ -170,8 +183,8 @@ class TestDatabaseRepository(unittest.TestCase):
 
     def test_add_document_to_session_missing_document_raises(self):
         """Task 7 Requirement: Verify adding a missing document to a session raises ValueError."""
-        ws = self.repo.create_workspace("FK Test Workspace")
-        session = self.repo.create_session(ws["workspace_id"], "FK Test Session")
+        ws = self.repo.create_user_workspace("user-db-6", "FK Test Workspace")
+        session = self.repo.create_user_session(ws["workspace_id"], "user-db-6", "FK Test Session")
 
         with self.assertRaises(ValueError) as ctx:
             self.repo.add_document_to_session(
@@ -182,11 +195,13 @@ class TestDatabaseRepository(unittest.TestCase):
 
     def test_add_document_to_session_success(self):
         """Task 7 Requirement: Verify associating an existing document with a valid session succeeds."""
-        ws = self.repo.create_workspace("Association Test Workspace")
-        session = self.repo.create_session(ws["workspace_id"], "Association Session")
+        ws = self.repo.create_user_workspace("user-db-7", "Association Test Workspace")
+        session = self.repo.create_user_session(ws["workspace_id"], "user-db-7", "Association Session")
 
         doc_data = {
             "document_id": "doc-assoc-success",
+            "workspace_id": ws["workspace_id"],
+            "user_id": "user-db-7",
             "sha256": "112233aabbcc445566ddeeff77889900112233aabbcc445566ddeeff77889900",
             "filename": "assoc_test.pdf",
             "stored_filename": "doc-assoc-success.pdf",
@@ -202,8 +217,11 @@ class TestDatabaseRepository(unittest.TestCase):
         self.assertIn("doc-assoc-success", docs)
 
     def test_claim_next_processing_job_atomic(self):
+        ws = self.repo.create_user_workspace("user-db-8", "Job Claim Workspace")
         doc_data = {
             "document_id": "doc-job-claim-test",
+            "workspace_id": ws["workspace_id"],
+            "user_id": "user-db-8",
             "sha256": "99887766554433221100aabbccddeeff99887766554433221100aabbccddeeff",
             "filename": "claim_test.pdf",
             "stored_filename": "doc-job-claim-test.pdf",

@@ -52,21 +52,63 @@ def _internal_health_check():
     except Exception:
         db_healthy = False
 
-    # Storage health check
+    # Storage health check (sanitize internal filesystem paths / error traces)
     try:
-        storage_health = storage.check_health()
-        storage_healthy = bool(storage_health.get("healthy", False))
-    except Exception as exc:
+        raw_storage_health = storage.check_health()
+        storage_healthy = bool(raw_storage_health.get("healthy", False))
+        storage_health = {
+            "healthy": storage_healthy,
+            "provider": raw_storage_health.get(
+                "provider",
+                getattr(storage, "get_storage_provider", lambda: type(storage).__name__)(),
+            ),
+        }
+        if "writable" in raw_storage_health:
+            storage_health["writable"] = bool(raw_storage_health["writable"])
+        if "bucket" in raw_storage_health:
+            storage_health["bucket"] = raw_storage_health["bucket"]
+    except Exception:
         storage_healthy = False
         storage_health = {
             "healthy": False,
             "provider": getattr(storage, "get_storage_provider", lambda: type(storage).__name__)(),
-            "error": str(exc),
         }
 
     # LLM credential readiness check (without leaking secrets)
-    has_openai_key = bool(settings.openai_api_key or settings.llm_api_key)
-    llm_configured = True if (settings.llm_provider != "openai" or has_openai_key) else False
+    llm_provider = (settings.llm_provider or "openai").lower()
+    if llm_provider == "openai":
+        llm_configured = bool(settings.openai_api_key or settings.llm_api_key)
+        llm_model = settings.llm_model
+    elif llm_provider == "gemini":
+        llm_configured = bool(settings.gemini_api_key or settings.llm_api_key)
+        raw_model = (settings.llm_model or "").strip()
+        llm_model = (
+            "gemini-3.8-flash"
+            if (not raw_model or raw_model.lower().startswith(("gpt-", "o1", "o3", "o4")))
+            else raw_model
+        )
+    else:
+        llm_configured = True
+        llm_model = settings.llm_model
+
+    # Interactive research chat LLM readiness check (isolated from doc processing)
+    chat_provider = (getattr(settings, "research_llm_provider", "auto") or "auto").lower()
+    if chat_provider == "auto":
+        chat_provider = "gemini" if (settings.gemini_api_key and llm_provider != "mock") else llm_provider
+    if chat_provider == "gemini":
+        chat_configured = bool(settings.gemini_api_key or settings.llm_api_key)
+        raw_chat_model = (getattr(settings, "research_llm_model", None) or settings.llm_model or "").strip()
+        chat_model = (
+            "gemini-4-hydrogen"
+            if (not raw_chat_model or raw_chat_model.lower().startswith(("gpt-", "o1", "o3", "o4")))
+            else raw_chat_model
+        )
+    elif chat_provider == "openai":
+        chat_configured = bool(settings.openai_api_key or settings.llm_api_key)
+        chat_model = getattr(settings, "research_llm_model", None) or settings.llm_model
+    else:
+        chat_configured = True
+        chat_model = getattr(settings, "research_llm_model", None) or settings.llm_model
 
     is_overall_healthy = db_healthy and vs_healthy and storage_healthy
 
@@ -93,9 +135,14 @@ def _internal_health_check():
         },
         "llm_engine": {
             "provider": settings.llm_provider,
-            "model": settings.llm_model,
+            "model": llm_model,
             "reasoning_effort": settings.llm_reasoning_effort,
             "credentials_configured": llm_configured,
+        },
+        "research_chat_engine": {
+            "provider": chat_provider,
+            "model": chat_model,
+            "credentials_configured": chat_configured,
         },
         "worker_queue": {
             "queued_jobs": queued_jobs,
@@ -106,13 +153,23 @@ def _internal_health_check():
 @router.get("/health")
 def health_check():
     try:
-        result = _internal_health_check()
-
-        return {
-            "status": result["status"]
-        }
+        return _internal_health_check()
 
     except Exception:
         return {
-            "status": "degraded"
+            "status": "degraded",
+            "database": {
+                "provider": "unknown",
+                "connected": False,
+            },
+            "storage": {
+                "provider": "unknown",
+                "healthy": False,
+            },
+            "vector_store": {
+                "provider": "unknown",
+                "healthy": False,
+            },
+            "embedding_engine": None,
+            "llm_engine": None,
         }

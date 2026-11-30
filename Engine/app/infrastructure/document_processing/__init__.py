@@ -6,6 +6,7 @@ from app.infrastructure.document_processing.chunker import (
 )
 from app.infrastructure.document_processing.embedder import (
     EmbeddingProviderInterface,
+    GeminiEmbeddingProvider,
     OpenAIEmbeddingProvider,
     SentenceTransformerEmbeddingProvider,
     generate_embeddings,
@@ -28,6 +29,7 @@ __all__ = [
     "StructureAwareChunker",
     "estimate_tokens",
     "EmbeddingProviderInterface",
+    "GeminiEmbeddingProvider",
     "OpenAIEmbeddingProvider",
     "SentenceTransformerEmbeddingProvider",
     "get_embedding_provider",

@@ -50,6 +50,8 @@ class TestAuditRepairs(unittest.TestCase):
                             "payload": {
                                 "chunk_id": "chunk_001",
                                 "document_id": "doc_infy_2024",
+                                "user_id": "user-audit",
+                                "workspace_id": "ws-audit",
                                 "text": "Operating revenues for the fiscal year grew by 4.7%.",
                                 "page_number": 3,
                                 "page_chunk_index": 1,
@@ -65,7 +67,11 @@ class TestAuditRepairs(unittest.TestCase):
             mock_post.return_value = mock_resp
 
             vs = QdrantVectorStore(url="http://localhost:6333", collection_name="test_collection")
-            chunks = vs.get_chunks_by_document("doc_infy_2024")
+            chunks = vs.get_chunks_by_document(
+                "doc_infy_2024",
+                user_id="user-audit",
+                workspace_id="ws-audit",
+            )
 
             self.assertEqual(len(chunks), 1)
             self.assertEqual(chunks[0]["document_id"], "doc_infy_2024")
@@ -96,8 +102,11 @@ class TestAuditRepairs(unittest.TestCase):
     def test_evidence_validation_passes_valid_citations(self):
         """Verify evidence_validation_node passes only with a verified quote and value."""
         repo = SQLiteRepository(db_path=":memory:")
+        ws = repo.create_user_workspace(user_id="user-audit", name="Audit Workspace")
         repo.create_document({
             "document_id": "doc_test_001",
+            "workspace_id": ws["workspace_id"],
+            "user_id": "user-audit",
             "sha256": "evidence-pass-hash",
             "filename": "report.pdf",
             "stored_filename": "report.pdf",
@@ -132,9 +141,12 @@ class TestAuditRepairs(unittest.TestCase):
     def test_sqlite_repository_stale_job_recovery_and_stats(self):
         """Verify repository recovers stale PROCESSING jobs back to QUEUED."""
         repo = SQLiteRepository(db_path=":memory:")
+        ws = repo.create_user_workspace(user_id="user-recovery", name="Recovery Workspace")
         # Provision dummy document
         repo.create_document({
             "document_id": "doc_test_recovery",
+            "workspace_id": ws["workspace_id"],
+            "user_id": "user-recovery",
             "sha256": "hash_recovery_test",
             "filename": "test.pdf",
             "stored_filename": "test.pdf",

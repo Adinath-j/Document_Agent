@@ -12,7 +12,6 @@ import ConversationalResearch from "./pages/ConversationalResearch";
 import ResearchWorkspace from "./pages/ResearchWorkspace";
 import ReportView from "./pages/ReportView";
 import OrchestrationView from "./pages/OrchestrationView";
-import StubPage from "./components/StubPage";
 import UploadDocumentModal from "./components/UploadDocumentModal";
 import CreateSessionModal from "./components/CreateSessionModal";
 import { INITIAL_SESSIONS } from "./data/seedData";
@@ -35,7 +34,15 @@ function normalizePageName(page) {
   return "Dashboard";
 }
 
-function mapBackendSession(s) {
+function formatBytes(bytes) {
+  if (!bytes || typeof bytes !== "number") return null;
+  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  if (bytes >= 1024) return `${Math.round(bytes / 1024)} KB`;
+  return `${bytes} B`;
+}
+
+function mapBackendSession(s, docsList = []) {
+  const byId = new Map((docsList || []).map((d) => [d.document_id, d]));
   return {
     id: s.session_id,
     title: s.title,
@@ -43,15 +50,29 @@ function mapBackendSession(s) {
     company: s.metadata?.company || "",
     researchType: s.metadata?.researchType || "General Research",
     objective: s.metadata?.objective || s.description || "",
+    researchQuestions: s.metadata?.researchQuestions,
     companyIds: [],
     status: s.status || "ACTIVE",
     createdAt: s.created_at
       ? new Date(s.created_at).toLocaleDateString()
       : null,
-    documents: (s.document_ids || []).map((id) => ({
-      id,
-      name: id
-    }))
+    documents: (s.document_ids || []).map((id) => {
+      const doc = byId.get(id);
+      if (!doc) {
+        return { id, name: id };
+      }
+      return {
+        id,
+        name: doc.filename || id,
+        pages: doc.total_pages,
+        chunks: doc.chunk_count,
+        indexed: Boolean(doc.indexed),
+        processing_status: doc.processing_status,
+        status: doc.indexed ? "Indexed" : doc.processing_status || "Queued",
+        size: formatBytes(doc.metadata?.file_size_bytes),
+        company: doc.metadata?.company_name || ""
+      };
+    })
   };
 }
 
@@ -94,7 +115,7 @@ function AuthenticatedApp({ user }) {
         workspace.workspace_id
       );
 
-      const mapped = liveSessions.map(mapBackendSession);
+      const mapped = liveSessions.map((s) => mapBackendSession(s, liveDocs));
 
       saveSessions(mapped);
 
@@ -117,6 +138,7 @@ function AuthenticatedApp({ user }) {
     () => localStorage.getItem("finresearch_theme") || "dark"
   );
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
   const [uploadModalOpen, setUploadModalOpen] = useState(false);
   const [createModalOpen, setCreateModalOpen] = useState(false);
   const [isSessionMutating, setIsSessionMutating] = useState(false);
@@ -208,8 +230,7 @@ function saveSessions(updatedSessions) {
           }
         }
         // Load actual live documents from backend (authoritative backend data overrides local cache)
-        
-        await refreshDocuments();        
+        const liveDocs = await refreshDocuments();
 
         // Load actual live sessions from backend
         try {
@@ -221,7 +242,7 @@ function saveSessions(updatedSessions) {
             workspace.workspace_id
           );
 
-          const mapped = liveSessions.map(mapBackendSession);
+          const mapped = liveSessions.map((s) => mapBackendSession(s, liveDocs));
 
           saveSessions(mapped);
 
@@ -415,7 +436,7 @@ function saveSessions(updatedSessions) {
 
       const sessionWithId = {
         ...newSession,
-        ...mapBackendSession(created)
+        ...mapBackendSession(created, documents)
       };
 
       setSessions((previous) => [
@@ -447,17 +468,16 @@ function saveSessions(updatedSessions) {
   //   }
   // }
 
-  async function handleDuplicateSession(sessionToDup) {
-    if (isSessionMutating) return;
+  async function handleDuplicateSession(sessionOrId) {
+    const targetId = typeof sessionOrId === "string" ? sessionOrId : sessionOrId?.id;
+    if (isSessionMutating || !targetId) return;
 
     setIsSessionMutating(true);
 
     try {
-      const result = await api.duplicateSession(
-        sessionToDup.id
-      );
+      const result = await api.duplicateSession(targetId);
 
-      const duplicated = mapBackendSession(result);
+      const duplicated = mapBackendSession(result, documents);
 
       saveSessions([duplicated, ...sessions]);
 
@@ -483,8 +503,15 @@ function saveSessions(updatedSessions) {
   //   toast.success("Research session removed.");
   // }
 
-  async function handleUpdateSession(updatedSession) {
-    if (isSessionMutating) return;
+  async function handleUpdateSession(sessionOrId, patch) {
+    const targetId = typeof sessionOrId === "string" ? sessionOrId : sessionOrId?.id;
+    const baseSession = sessions.find((s) => s.id === targetId) || {};
+    const updatedSession =
+      typeof sessionOrId === "string"
+        ? { ...baseSession, id: targetId, ...(patch || {}) }
+        : { ...baseSession, ...(sessionOrId || {}) };
+
+    if (isSessionMutating || !updatedSession.id) return;
 
     setIsSessionMutating(true);
 
@@ -496,7 +523,8 @@ function saveSessions(updatedSessions) {
           metadata: {
             company: updatedSession.company || "",
             researchType: updatedSession.researchType || "",
-            objective: updatedSession.objective || ""
+            objective: updatedSession.objective || "",
+            researchQuestions: updatedSession.researchQuestions
           },
           description: updatedSession.description || ""
         }
@@ -504,7 +532,7 @@ function saveSessions(updatedSessions) {
 
       const mapped = {
         ...updatedSession,
-        ...mapBackendSession(result)
+        ...mapBackendSession(result, documents)
       };
 
       const updated = sessions.map(
@@ -558,7 +586,14 @@ function saveSessions(updatedSessions) {
   }
 
   return (
-    <div className={`app-layout ${sidebarCollapsed ? "sidebar-is-collapsed" : ""}`} data-theme={theme}>
+    <div className={`app-layout ${sidebarCollapsed ? "sidebar-is-collapsed" : ""} ${mobileSidebarOpen ? "mobile-sidebar-open" : ""}`} data-theme={theme}>
+      {mobileSidebarOpen && (
+        <div
+          className="fin-mobile-backdrop"
+          onClick={() => setMobileSidebarOpen(false)}
+          aria-hidden="true"
+        />
+      )}
       {/* Clean, Professional Sidebar */}
       <Sidebar
         activePage={activePage}
@@ -568,6 +603,8 @@ function saveSessions(updatedSessions) {
         setPage={navigateTo}
         collapsed={sidebarCollapsed}
         onToggleCollapse={toggleSidebar}
+        mobileOpen={mobileSidebarOpen}
+        onCloseMobile={() => setMobileSidebarOpen(false)}
       />
 
       <main className="main-content">
@@ -580,7 +617,7 @@ function saveSessions(updatedSessions) {
           activeSession={activeSession}
           setActiveSession={setActiveSession}
           setPage={navigateTo}
-          onToggleMobileSidebar={toggleSidebar}
+          onToggleMobileSidebar={() => setMobileSidebarOpen((v) => !v)}
         />
 
         <div className="page-container">
@@ -688,32 +725,12 @@ function saveSessions(updatedSessions) {
             />
           )}
 
-          {/* Module 6: Executive Reports (Milestone 4 — Under Development Stub) */}
+          {/* Module 6: Executive Reports (Milestone 4) */}
           {activePage === "Reports" && (
-            <StubPage
-              milestone="Milestone 4"
-              title="Executive Report Generation Agent"
-              agentName="Executive Report Agent"
-              description="Automated report compilation, cross-agent synthesis, and exportable PDF dossiers are scheduled for delivery in Milestone 4."
-              plannedFeatures={[
-                {
-                  title: "Automated PDF Dossier Assembly",
-                  description: "Compiles verified financials, forensic flags, and chart graphics into a downloadable institutional report."
-                },
-                {
-                  title: "Multi-Agent Synthesis & Executive Summaries",
-                  description: "Condenses insights from the Document, Extraction, and Red Flag agents into a board-ready executive memo."
-                },
-                {
-                  title: "Auditor Verification Footnotes",
-                  description: "Embeds clickable provenance references and page citations directly into the exported document."
-                },
-                {
-                  title: "Customizable Report Templates",
-                  description: "Supports equity research, credit risk, and forensic audit dossier configurations."
-                }
-              ]}
-              setPage={navigateTo}
+            <ReportView
+              session={activeSession}
+              sessions={sessions}
+              onBack={() => navigateTo("Dashboard")}
             />
           )}
 

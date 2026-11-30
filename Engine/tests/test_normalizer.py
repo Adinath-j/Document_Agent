@@ -54,6 +54,23 @@ class TestFinancialNormalizer(unittest.TestCase):
         self.assertIsNone(FinancialNormalizer.match_canonical_metric("Random Unrelated Line"))
 
 
+    def test_reject_merged_table_cells_and_overflow(self):
+        self.assertIsNone(
+            FinancialNormalizer.parse_numeric_value(
+                "3000 $ , 1509 , 26859 , 12798 , 103940 ,"
+            )
+        )
+        self.assertIsNone(FinancialNormalizer.parse_numeric_value("1200 1500"))
+        self.assertIsNone(FinancialNormalizer.parse_numeric_value("3000,1509"))
+        self.assertIsNone(FinancialNormalizer.parse_numeric_value("103940,"))
+        self.assertIsNone(FinancialNormalizer.parse_numeric_value("$100 $200"))
+        self.assertIsNone(FinancialNormalizer.parse_numeric_value("9" * 20))
+        self.assertEqual(
+            FinancialNormalizer.parse_numeric_value("($1,234.50)"),
+            Decimal("-1234.50"),
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
 

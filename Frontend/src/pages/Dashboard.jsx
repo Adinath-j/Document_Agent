@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useState, useEffect } from "react";
 import {
   FileText,
   Building2,
@@ -26,7 +26,7 @@ import {
 } from "../components/ui/Table";
 import EmptyState from "../components/ui/EmptyState";
 import { AGENT_PIPELINE_STAGES } from "../data/seedData";
-import { getStoredReports } from "../data/reportData";
+import { api } from "../services/api";
 
 export default function Dashboard({
   sessions = [],
@@ -57,9 +57,31 @@ export default function Dashboard({
   // Recent Documents Data (computed from actual uploaded documents)
   const recentDocuments = documents.slice(0, 5);
 
-  // Recent Reports Data from getStoredReports
-  const storedReports = getStoredReports();
-  const recentReports = storedReports.slice(0, 5);
+  // Load generated reports via authenticated API with safe fallback
+  const [reports, setReports] = useState([]);
+
+  useEffect(() => {
+    let cancelled = false;
+
+    async function loadReports() {
+      try {
+        const result = await api.listReports();
+        if (!cancelled) {
+          setReports(Array.isArray(result) ? result : []);
+        }
+      } catch {
+        if (!cancelled) {
+          setReports([]);
+        }
+      }
+    }
+
+    loadReports();
+
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   return (
     <div className="fin-dashboard-page animate-fadeIn p-6 max-w-7xl mx-auto space-y-6">
@@ -133,9 +155,9 @@ export default function Dashboard({
             <span className="text-xs font-medium">Reports Generated</span>
             <FileCheck2 size={16} className="text-teal" />
           </div>
-          <div className="text-2xl font-bold text-main">{recentReports.length}</div>
+          <div className="text-2xl font-bold text-main">{reports.length}</div>
           <div className="text-[11px] text-muted mt-1">
-            {recentReports.length === 0 ? "No reports exported" : "Cited & PDF ready"}
+            {reports.length === 0 ? "No reports exported" : "Cited & PDF ready"}
           </div>
         </div>
       </div>

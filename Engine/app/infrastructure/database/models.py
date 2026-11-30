@@ -18,7 +18,7 @@ CREATE TABLE IF NOT EXISTS ai_documents (
     workspace_id VARCHAR(64),
     session_id VARCHAR(64),
     user_id VARCHAR(64),
-    sha256 VARCHAR(64) NOT NULL UNIQUE,
+    sha256 VARCHAR(64) NOT NULL,
     filename VARCHAR(255) NOT NULL,
     stored_filename VARCHAR(255) NOT NULL,
     storage_path TEXT NOT NULL,
@@ -33,6 +33,8 @@ CREATE TABLE IF NOT EXISTS ai_documents (
 );
 CREATE INDEX IF NOT EXISTS idx_ai_documents_sha256 ON ai_documents(sha256);
 CREATE INDEX IF NOT EXISTS idx_ai_documents_session ON ai_documents(session_id);
+CREATE INDEX IF NOT EXISTS idx_ai_documents_user ON ai_documents(user_id);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_ai_documents_user_sha256 ON ai_documents(user_id, sha256);
 
 CREATE TABLE IF NOT EXISTS ai_processing_jobs (
     job_id VARCHAR(64) PRIMARY KEY,
@@ -115,9 +117,18 @@ CREATE TABLE IF NOT EXISTS ai_research_messages (
 );
 CREATE INDEX IF NOT EXISTS idx_ai_research_messages_session ON ai_research_messages(session_id);
 
+CREATE TABLE IF NOT EXISTS ai_saved_reports (
+    report_id VARCHAR(64) PRIMARY KEY,
+    user_id VARCHAR(64) NOT NULL,
+    generated_at VARCHAR(64) NOT NULL,
+    report_json JSONB NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_saved_reports_user ON ai_saved_reports(user_id);
+
 -- Legacy development tables maintained for backward compatibility
 CREATE TABLE IF NOT EXISTS workspaces (
     workspace_id VARCHAR(64) PRIMARY KEY,
+    user_id VARCHAR(64),
     name VARCHAR(255) NOT NULL,
     description TEXT,
     created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
@@ -127,9 +138,11 @@ CREATE TABLE IF NOT EXISTS workspaces (
 CREATE TABLE IF NOT EXISTS research_sessions (
     session_id VARCHAR(64) PRIMARY KEY,
     workspace_id VARCHAR(64) REFERENCES workspaces(workspace_id) ON DELETE CASCADE,
+    user_id VARCHAR(64),
     title VARCHAR(255) NOT NULL,
     description TEXT,
     status VARCHAR(32) DEFAULT 'ACTIVE',
+    metadata JSONB DEFAULT '{}'::jsonb,
     created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
 );
@@ -137,7 +150,7 @@ CREATE TABLE IF NOT EXISTS research_sessions (
 CREATE TABLE IF NOT EXISTS documents (
     document_id VARCHAR(64) PRIMARY KEY,
     workspace_id VARCHAR(64),
-    sha256 VARCHAR(64) NOT NULL UNIQUE,
+    sha256 VARCHAR(64) NOT NULL,
     filename VARCHAR(255) NOT NULL,
     stored_filename VARCHAR(255) NOT NULL,
     storage_path TEXT NOT NULL,

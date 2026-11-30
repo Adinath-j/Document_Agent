@@ -60,7 +60,23 @@ class TestFrontendIsolation(unittest.TestCase):
 
         self.assertNotIn("INITIAL_DOCUMENTS", content)
         self.assertIn("api.listDocuments()", content)
-        self.assertIn("documentIds:", content)
+        self.assertIn("documentId:", content)
+        self.assertIn("comparisonDocumentIds:", content)
+
+    def test_reports_route_and_dashboard_wired(self):
+        app_content = self.read("App.jsx")
+        self.assertIn("<ReportView", app_content)
+        self.assertNotIn('<StubPage\n              milestone="Milestone 4"', app_content)
+
+        dash_content = self.read("pages/Dashboard.jsx")
+        self.assertIn("api.listReports()", dash_content)
+        self.assertNotIn("getStoredReports", dash_content)
+        self.assertNotIn("localStorage", dash_content)
+
+        sidebar_content = self.read("components/Sidebar.jsx")
+        self.assertIn("research_agent", sidebar_content)
+        self.assertIn("report_agent", sidebar_content)
+        self.assertIn("settings", sidebar_content)
 
     def test_no_default_fake_report(self):
         content = self.read("pages/ReportView.jsx")
@@ -80,26 +96,56 @@ class TestFrontendIsolation(unittest.TestCase):
         app = FastAPI()
         app.include_router(health.router)
 
+        mock_health = {
+            "status": "healthy",
+            "app_name": "Test App",
+            "version": "1.0.0",
+            "environment": "test",
+            "database": {"provider": "SQLiteRepository", "connected": True},
+            "storage": {"healthy": True, "provider": "local", "writable": True},
+            "vector_store": {
+                "provider": "ChromaVectorStore",
+                "healthy": True,
+                "collection": "test_chunks",
+                "total_indexed_chunks": 500,
+            },
+            "embedding_engine": {
+                "provider": "hashing",
+                "model": "hashed-bow-384",
+                "dimension": 384,
+            },
+            "llm_engine": {
+                "provider": "mock",
+                "model": "gpt-4o",
+                "reasoning_effort": "high",
+                "credentials_configured": True,
+            },
+            "worker_queue": {
+                "queued_jobs": 0,
+                "processing_jobs": 0,
+                "poll_interval_seconds": 3,
+            },
+        }
+
         with patch.object(
             health,
             "_internal_health_check",
-            return_value={
-                "status": "healthy",
-                "database": {"provider": "SQLite"},
-                "vector_store": {
-                    "total_indexed_chunks": 500
-                },
-                "storage": {"path": "private"}
-            }
+            return_value=mock_health,
         ):
             response = TestClient(app).get("/health")
 
             self.assertEqual(response.status_code, 200)
-
-            self.assertEqual(
-                response.json(),
-                {"status": "healthy"}
-            )
+            payload = response.json()
+            self.assertEqual(payload["status"], "healthy")
+            for key in (
+                "database",
+                "storage",
+                "vector_store",
+                "embedding_engine",
+                "llm_engine",
+            ):
+                self.assertIn(key, payload)
+            self.assertNotIn("upload_dir", payload["storage"])
 
     def test_health_failure(self):
         app = FastAPI()
@@ -111,11 +157,9 @@ class TestFrontendIsolation(unittest.TestCase):
             side_effect=RuntimeError("Private error")
         ):
             response = TestClient(app).get("/health")
-
-            self.assertEqual(
-                response.json(),
-                {"status": "degraded"}
-            )
+            payload = response.json()
+            self.assertEqual(payload["status"], "degraded")
+            self.assertNotIn("Private error", str(payload))
 
 
 if __name__ == "__main__":

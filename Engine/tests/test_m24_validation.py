@@ -19,9 +19,10 @@ from app.agents.extraction_agent.calculations import FinancialCalculations
 from app.agents.extraction_agent.normalizer import FinancialNormalizer
 from app.agents.red_flag_agent import RedFlagAgentService
 from app.agents.red_flag_agent.rule_engine import RuleEngine
-from app.infrastructure.database import SQLiteRepository, get_database_repository
+from app.infrastructure.database import SQLiteRepository
+from app.infrastructure.document_processing.seed_generator import generate_seed_pdf_files
 from app.infrastructure.storage import LocalFileStorage
-from app.infrastructure.vector_store.base import VectorStoreInterface
+from app.infrastructure.vector_store.base import VectorStoreInterface, validate_chunk_ownership, validate_search_filters
 from app.orchestration.evidence import (
     load_page_texts,
     validate_metrics,
@@ -39,28 +40,33 @@ from app.schemas.agents import (
 
 
 class InMemoryVectorStore(VectorStoreInterface):
-    """Deterministic in-memory vector store for isolated Document Agent tests."""
+    """Deterministic in-memory vector store enforcing ownership filters for M2.4 tests."""
 
     def __init__(self):
         self.chunks = {}
         self.embeddings = {}
 
     def upsert_chunks(self, chunks, embeddings):
+        validate_chunk_ownership(chunks)
         for chunk, embedding in zip(chunks, embeddings):
             self.chunks[chunk["chunk_id"]] = dict(chunk)
             self.embeddings[chunk["chunk_id"]] = list(embedding)
         return len(chunks)
 
     def search_chunks(self, query_embedding, top_k=5, filters=None):
+        validated = validate_search_filters(filters)
         results = []
         for chunk_id, chunk in self.chunks.items():
-            if filters and filters.get("document_id") and chunk["document_id"] != filters["document_id"]:
+            if any(chunk.get(k) != v for k, v in validated.items() if v is not None):
                 continue
             results.append({
                 "chunk_id": chunk_id,
                 "text": chunk["text"],
                 "metadata": {
+                    "user_id": chunk["user_id"],
+                    "workspace_id": chunk["workspace_id"],
                     "document_id": chunk["document_id"],
+                    "filename": chunk.get("filename"),
                     "page_number": chunk["page_number"],
                     "is_table": chunk.get("is_table", False),
                 },
@@ -75,7 +81,12 @@ class InMemoryVectorStore(VectorStoreInterface):
     def is_healthy(self):
         return True
 
-    def get_chunks_by_document(self, document_id):
+    def get_chunks_by_document(self, document_id, *, user_id, workspace_id):
+        validated = validate_search_filters({
+            "document_id": document_id,
+            "user_id": user_id,
+            "workspace_id": workspace_id,
+        })
         return [
             {
                 "chunk_id": cid,
@@ -85,7 +96,7 @@ class InMemoryVectorStore(VectorStoreInterface):
                 "metadata": chunk,
             }
             for cid, chunk in self.chunks.items()
-            if chunk["document_id"] == document_id
+            if all(chunk.get(k) == v for k, v in validated.items())
         ]
 
 
@@ -103,7 +114,7 @@ class TestDocumentAgentM24(unittest.TestCase):
     """Document Agent parsing, validation, duplicate, chunking, indexing."""
 
     def setUp(self):
-        self.temp_dir = tempfile.TemporaryDirectory()
+        self.temp_dir = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.repo = SQLiteRepository(db_path=str(Path(self.temp_dir.name) / "doc.db"))
         self.storage = LocalFileStorage(upload_dir=str(Path(self.temp_dir.name) / "uploads"))
         self.vector = InMemoryVectorStore()
@@ -112,6 +123,8 @@ class TestDocumentAgentM24(unittest.TestCase):
             storage=self.storage,
             vector_store=self.vector,
         )
+        self.user_id = "user-m24-doc"
+        self.workspace_id = self.repo.get_or_create_default_workspace(self.user_id)["workspace_id"]
 
     def tearDown(self):
         self.temp_dir.cleanup()
@@ -121,12 +134,16 @@ class TestDocumentAgentM24(unittest.TestCase):
             "ACME TEST CORP\nTotal Revenue: 1,000\nNet Income: 120",
             "ACME TEST CORP BALANCE SHEET\nTotal Assets: 4,000\nTotal Liabilities: 1,500",
         ])
-        response = self.service.process_pdf_upload(data, "acme_test.pdf", workspace_id="ws-t")
+        response = self.service.process_pdf_upload(
+            data, "acme_test.pdf", workspace_id=self.workspace_id, user_id=self.user_id
+        )
         self.assertTrue(response.indexed)
         self.assertEqual(response.total_pages, 2)
         self.assertGreater(response.chunk_count, 0)
         self.assertEqual(response.characters_extracted > 0, True)
-        stored = self.vector.get_chunks_by_document(response.document_id)
+        stored = self.vector.get_chunks_by_document(
+            response.document_id, user_id=self.user_id, workspace_id=self.workspace_id
+        )
         self.assertEqual(len(stored), response.chunk_count)
         for chunk in stored:
             self.assertIn("page_number", chunk)
@@ -134,14 +151,18 @@ class TestDocumentAgentM24(unittest.TestCase):
 
     def test_invalid_pdf_bytes_rejected(self):
         with self.assertRaises(ValueError) as ctx:
-            self.service.process_pdf_upload(b"this is not a pdf", "broken.pdf")
+            self.service.process_pdf_upload(
+                b"this is not a pdf", "broken.pdf", workspace_id=self.workspace_id, user_id=self.user_id
+            )
         self.assertIn("Unable to parse PDF", str(ctx.exception))
 
     def test_empty_pdf_is_saved_but_not_indexed(self):
         # A "zero-content" PDF is represented by one page with no extractable
         # text (PyMuPDF cannot serialize a zero-page document).
         data = make_pdf_bytes([""])
-        response = self.service.process_pdf_upload(data, "blank.pdf")
+        response = self.service.process_pdf_upload(
+            data, "blank.pdf", workspace_id=self.workspace_id, user_id=self.user_id
+        )
         self.assertFalse(response.indexed)
         self.assertEqual(response.total_pages, 1)
         self.assertEqual(response.chunk_count, 0)
@@ -149,24 +170,36 @@ class TestDocumentAgentM24(unittest.TestCase):
 
     def test_duplicate_upload_is_idempotent(self):
         data = make_pdf_bytes(["DUP CORP\nRevenue: 500"])
-        first = self.service.process_pdf_upload(data, "dup.pdf")
-        second = self.service.process_pdf_upload(data, "dup.pdf")
+        first = self.service.process_pdf_upload(
+            data, "dup.pdf", workspace_id=self.workspace_id, user_id=self.user_id
+        )
+        second = self.service.process_pdf_upload(
+            data, "dup.pdf", workspace_id=self.workspace_id, user_id=self.user_id
+        )
         self.assertEqual(first.document_id, second.document_id)
         self.assertTrue(second.already_exists)
-        self.assertEqual(len(self.repo.list_documents()), 1)
+        self.assertEqual(len(self.repo.list_user_documents(self.user_id)), 1)
 
     def test_chunk_metadata_preserves_page_and_table_flag(self):
         data = make_pdf_bytes(["CHUNK CORP\nRevenue: 800\nNet Income: 80"])
-        response = self.service.process_pdf_upload(data, "chunk.pdf")
-        chunks = self.vector.get_chunks_by_document(response.document_id)
+        response = self.service.process_pdf_upload(
+            data, "chunk.pdf", workspace_id=self.workspace_id, user_id=self.user_id
+        )
+        chunks = self.vector.get_chunks_by_document(
+            response.document_id, user_id=self.user_id, workspace_id=self.workspace_id
+        )
         self.assertTrue(any(c["page_number"] == 1 for c in chunks))
         self.assertTrue(all("is_table" in c for c in chunks))
         self.assertTrue(all(c["metadata"].get("filename") == "chunk.pdf" for c in chunks))
 
     def test_embeddings_have_expected_dimension(self):
         data = make_pdf_bytes(["EMBED CORP\nRevenue: 900"])
-        response = self.service.process_pdf_upload(data, "embed.pdf")
-        chunks = self.vector.get_chunks_by_document(response.document_id)
+        response = self.service.process_pdf_upload(
+            data, "embed.pdf", workspace_id=self.workspace_id, user_id=self.user_id
+        )
+        chunks = self.vector.get_chunks_by_document(
+            response.document_id, user_id=self.user_id, workspace_id=self.workspace_id
+        )
         self.assertGreater(len(chunks), 0)
         for chunk in chunks:
             embedding = self.vector.embeddings[chunk["chunk_id"]]
@@ -177,10 +210,14 @@ class TestExtractionM24(unittest.TestCase):
     """Extraction accuracy, ratios, missing data, and unsupported rejection."""
 
     def setUp(self):
-        self.temp_dir = tempfile.TemporaryDirectory()
+        self.temp_dir = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.repo = SQLiteRepository(db_path=str(Path(self.temp_dir.name) / "extract.db"))
+        self.user_id = "user-m24-ext"
+        ws = self.repo.get_or_create_default_workspace(self.user_id)
         self.repo.create_document({
             "document_id": "doc-extract-m24",
+            "workspace_id": ws["workspace_id"],
+            "user_id": self.user_id,
             "sha256": "hash-extract-m24",
             "filename": "annual.pdf",
             "stored_filename": "annual.pdf",
@@ -205,7 +242,9 @@ class TestExtractionM24(unittest.TestCase):
                 "text": "Total Assets: 40,000\nTotal Liabilities: 15,000\nCurrent Assets: 9,000\nCurrent Liabilities: 5,000\nShareholders Equity: 25,000\nTotal Debt: 4,000",
             },
         ]
-        financials = self.service.extract_document_financials("doc-extract-m24", chunks=chunks)
+        financials = self.service.extract_document_financials(
+            "doc-extract-m24", user_id=self.user_id, chunks=chunks
+        )
         self.assertEqual(financials.income_statement["REVENUE"].value, Decimal("10000"))
         self.assertEqual(financials.income_statement["NET_INCOME"].value, Decimal("1200"))
         self.assertEqual(financials.balance_sheet["TOTAL_ASSETS"].value, Decimal("40000"))
@@ -232,7 +271,7 @@ class TestExtractionM24(unittest.TestCase):
 
     def test_missing_document_raises(self):
         with self.assertRaises(ValueError):
-            self.service.extract_document_financials("missing-doc")
+            self.service.extract_document_financials("missing-doc", user_id=self.user_id)
 
     def test_invalid_numeric_values_are_rejected(self):
         self.assertIsNone(FinancialNormalizer.parse_numeric_value("N/A"))
@@ -247,7 +286,9 @@ class TestExtractionM24(unittest.TestCase):
                 "text": "Prepaid and Other Current Assets: 1,700\nCurrent Assets: 7,950",
             }
         ]
-        financials = self.service.extract_document_financials("doc-extract-m24", chunks=chunks)
+        financials = self.service.extract_document_financials(
+            "doc-extract-m24", user_id=self.user_id, chunks=chunks
+        )
         self.assertEqual(financials.balance_sheet["CURRENT_ASSETS"].value, Decimal("7950"))
 
     def test_unsupported_metric_is_rejected_by_evidence_validation(self):
@@ -475,22 +516,65 @@ class TestOrchestrationFailuresM24(unittest.TestCase):
     """Workflow failure handling, status persistence, and partial-output safety."""
 
     def setUp(self):
-        self.repo = get_database_repository()
-        self.seed_file = Path("seed_documents/acme_cloud_technologies_sec_10k_fy25.pdf")
-        if not self.seed_file.exists():
-            from app.infrastructure.document_processing.seed_generator import generate_seed_pdf_files
-            generate_seed_pdf_files(Path("seed_documents"))
+        self.temp_dir = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        tmp = Path(self.temp_dir.name)
+        self.repo = SQLiteRepository(db_path=str(tmp / "m24_orch.db"))
+        self.storage = LocalFileStorage(upload_dir=str(tmp / "uploads"))
+        self.vector = InMemoryVectorStore()
 
-    def _run(self, doc_id, data):
+        import app.infrastructure.database.repository as repo_module
+        import app.infrastructure.storage as storage_module
+        import app.infrastructure.vector_store.factory as vs_factory
+
+        self._orig_repo = repo_module._repository_instance
+        self._orig_storage = storage_module._storage_instance
+        self._orig_vs = vs_factory._vector_store_instance
+        repo_module._repository_instance = self.repo
+        storage_module._storage_instance = self.storage
+        vs_factory._vector_store_instance = self.vector
+
+        seed_dir = tmp / "seed_docs"
+        generate_seed_pdf_files(seed_dir)
+        self.seed_file = seed_dir / "acme_cloud_technologies_sec_10k_fy25.pdf"
+        self.user_id = f"user-m24-{self._testMethodName}"
+        self.workspace_id = self.repo.get_or_create_default_workspace(self.user_id)["workspace_id"]
+
+    def tearDown(self):
+        import app.infrastructure.database.repository as repo_module
+        import app.infrastructure.storage as storage_module
+        import app.infrastructure.vector_store.factory as vs_factory
+
+        repo_module._repository_instance = self._orig_repo
+        storage_module._storage_instance = self._orig_storage
+        vs_factory._vector_store_instance = self._orig_vs
+        self.temp_dir.cleanup()
+
+    def _upload(self, data):
+        service = DocumentAgentService(
+            repository=self.repo,
+            storage=self.storage,
+            vector_store=self.vector,
+        )
+        return service.process_pdf_upload(
+            file_bytes=data,
+            filename="acme_cloud_technologies_sec_10k_fy25.pdf",
+            workspace_id=self.workspace_id,
+            user_id=self.user_id,
+        )
+
+    def _run(self, doc_id):
         return MultiAgentWorkflowOrchestrator.run_pipeline(
             document_id=doc_id,
             filename="acme_cloud_technologies_sec_10k_fy25.pdf",
-            file_bytes=data,
-            workspace_id="default-workspace",
+            workspace_id=self.workspace_id,
+            user_id=self.user_id,
         )
 
     def test_document_agent_failure_marks_job_failed(self):
-        state = self._run("m24-doc-failure", b"not a pdf")
+        upload = self._upload(self.seed_file.read_bytes())
+        # Corrupt stored PDF bytes so DocumentAgentService.reindex_owned_document fails cleanly
+        self.storage.save_file(b"not a pdf", "acme_cloud_technologies_sec_10k_fy25.pdf", upload.document_id)
+        state = self._run(upload.document_id)
         self.assertTrue(state.is_failed)
         self.assertEqual(state.current_phase, "FAILED")
         job = self.repo.get_processing_job(state.job_id)
@@ -498,13 +582,13 @@ class TestOrchestrationFailuresM24(unittest.TestCase):
         self.assertIn("PIPELINE", job["current_stage"])
 
     def test_extraction_agent_failure_marks_job_failed(self):
-        data = self.seed_file.read_bytes()
+        upload = self._upload(self.seed_file.read_bytes())
         with patch.object(
             ExtractionAgentService,
             "extract_document_financials",
             side_effect=RuntimeError("simulated extraction failure"),
         ):
-            state = self._run("m24-extraction-failure", data)
+            state = self._run(upload.document_id)
         self.assertTrue(state.is_failed)
         self.assertFalse(state.validation_passed)
         job = self.repo.get_processing_job(state.job_id)
@@ -512,24 +596,24 @@ class TestOrchestrationFailuresM24(unittest.TestCase):
         self.assertIn("Extraction", job.get("error_message") or "")
 
     def test_red_flag_agent_failure_marks_job_failed_and_discards_findings(self):
-        data = self.seed_file.read_bytes()
+        upload = self._upload(self.seed_file.read_bytes())
         with patch.object(
             RedFlagAgentService,
             "analyze_document_risks",
             side_effect=RuntimeError("simulated red flag failure"),
         ):
-            state = self._run("m24-redflag-failure", data)
+            state = self._run(upload.document_id)
         self.assertTrue(state.is_failed)
         self.assertEqual(state.red_flag_findings, [])
         job = self.repo.get_processing_job(state.job_id)
         self.assertEqual(job["status"], "FAILED")
         self.assertIn("Red Flag", job.get("error_message") or "")
-        runs = [r for r in self.repo.get_agent_runs("m24-redflag-failure") if r["agent_name"] == "RED_FLAG_AGENT"]
+        runs = [r for r in self.repo.get_agent_runs(upload.document_id) if r["agent_name"] == "RED_FLAG_AGENT"]
         self.assertTrue(any(r["status"] == "FAILED" for r in runs))
 
     def test_successful_pipeline_records_all_agents_and_citations(self):
-        data = self.seed_file.read_bytes()
-        state = self._run("m24-success", data)
+        upload = self._upload(self.seed_file.read_bytes())
+        state = self._run(upload.document_id)
         self.assertEqual(state.current_phase, "COMPLETED")
         self.assertFalse(state.is_failed)
         self.assertTrue(state.validation_passed)
@@ -537,14 +621,15 @@ class TestOrchestrationFailuresM24(unittest.TestCase):
         job = self.repo.get_processing_job(state.job_id)
         self.assertEqual(job["status"], "COMPLETED")
         self.assertEqual(job["current_stage"], "PIPELINE_COMPLETED")
-        agents = {r["agent_name"] for r in self.repo.get_agent_runs("m24-success")}
+        agents = {r["agent_name"] for r in self.repo.get_agent_runs(upload.document_id)}
+        self.assertIn("DOCUMENT_AGENT", agents)
         self.assertIn("EXTRACTION_AGENT", agents)
         self.assertIn("EVIDENCE_VALIDATION", agents)
         self.assertIn("RED_FLAG_AGENT", agents)
 
     def test_seed_document_pages_are_loadable_for_evidence(self):
         pages = load_page_texts(
-            document_id="m24-success",
+            document_id="m24-seed-pages",
             file_bytes=self.seed_file.read_bytes(),
             repository=self.repo,
         )
