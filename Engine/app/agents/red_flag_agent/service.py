@@ -53,8 +53,7 @@ class RedFlagAgentService:
         if not document:
             raise ValueError("Document not found.")
         logger.info("Starting Red Flag risk detection for document: %s", document_id)
-        doc = self.repo.get_document_by_id(document_id)
-        filename = doc.get("filename", "document.pdf") if doc else "document.pdf"
+        filename = document.get("filename", "document.pdf")
 
         # 1. Deterministic Rule-Based Findings
         rule_findings = self.rule_engine.evaluate_financials(financials)

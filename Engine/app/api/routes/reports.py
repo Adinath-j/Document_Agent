@@ -1,4 +1,4 @@
-from typing import List
+from typing import List, Optional
 from fastapi.responses import Response
 
 from app.agents.report_agent.pdf_exporter import (
@@ -13,7 +13,9 @@ from app.schemas.research import GeneratedReport
 from app.api.dependencies.auth import get_current_user
 from app.api.dependencies.ownership import (
     require_owned_documents,
+    require_owned_session,
 )
+from app.infrastructure.database import get_database_repository
 from app.agents.report_agent.report_repository import (
     ReportRepository,
 )
@@ -29,6 +31,47 @@ class GenerateReportRequest(BaseModel):
         max_length=10,
     )
 
+    session_id: Optional[str] = None
+
+
+def _resolve_report_documents(payload: GenerateReportRequest, user_id: str):
+    comparison_ids = list(dict.fromkeys(
+        d for d in (payload.comparison_document_ids or []) if d and d != payload.document_id
+    ))
+
+    documents = require_owned_documents(
+        document_ids=[payload.document_id] + comparison_ids,
+        user_id=user_id,
+    )
+    if not documents:
+        return comparison_ids
+
+    workspace_id = documents[0].get("workspace_id")
+    if workspace_id is not None and any(d["workspace_id"] != workspace_id for d in documents):
+        raise HTTPException(
+            status_code=400,
+            detail="Documents must belong to the same workspace",
+        )
+
+    if not comparison_ids and payload.session_id:
+        session = require_owned_session(payload.session_id, user_id)
+        repo = get_database_repository()
+        session_doc_ids = [
+            d for d in (session.get("document_ids") or [])
+            if d and d != payload.document_id
+        ]
+        if session_doc_ids:
+            sibling_docs = require_owned_documents(
+                document_ids=session_doc_ids,
+                user_id=user_id,
+            )
+            for sib in sibling_docs:
+                sib_id = sib["document_id"]
+                if sib["workspace_id"] == workspace_id and repo.get_financial_metrics(sib_id):
+                    comparison_ids.append(sib_id)
+
+    return comparison_ids
+
 
 @router.post(
     "/reports/generate",
@@ -38,27 +81,7 @@ def generate_report(
     payload: GenerateReportRequest,
     user: dict = Depends(get_current_user)
 ):
-
-    document_ids = list(dict.fromkeys(
-        [payload.document_id]
-        + payload.comparison_document_ids
-    ))
-
-    documents = require_owned_documents(
-        document_ids=document_ids,
-        user_id=user["id"],
-    )
-
-    workspace_id = documents[0]["workspace_id"]
-
-    if any(
-        d["workspace_id"] != workspace_id
-        for d in documents
-    ):
-        raise HTTPException(
-            status_code=400,
-            detail="Documents must belong to the same workspace"
-        )
+    comparison_ids = _resolve_report_documents(payload, user["id"])
 
     try:
 
@@ -67,9 +90,7 @@ def generate_report(
         report = service.generate_report(
             document_id=payload.document_id,
             user_id=user["id"],
-            comparison_document_ids=(
-                payload.comparison_document_ids
-            ),
+            comparison_document_ids=comparison_ids,
         )
 
         return ReportRepository().save_report(
@@ -91,26 +112,18 @@ def generate_report(
             detail="Report Agent failed"
         ) from exc
 
+
 @router.post("/reports/export/pdf")
 def export_report_pdf(
     payload: GenerateReportRequest,
     user: dict = Depends(get_current_user),
 ):
-
-    require_owned_documents(
-        document_ids=list(dict.fromkeys(
-            [payload.document_id]
-            + payload.comparison_document_ids
-        )),
-        user_id=user["id"]
-    )
+    comparison_ids = _resolve_report_documents(payload, user["id"])
 
     report = ReportAgentService().generate_report(
         document_id=payload.document_id,
         user_id=user["id"],
-        comparison_document_ids=(
-            payload.comparison_document_ids
-        )
+        comparison_document_ids=comparison_ids,
     )
     try:
 

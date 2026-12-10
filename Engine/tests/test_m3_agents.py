@@ -236,6 +236,146 @@ class TestMilestone3Agents(unittest.TestCase):
         self.assertIn("TOTAL_LIABILITIES", zenith.missing_metrics)
         self.assertIn("Not found", liabilities.note)
 
+    def test_comparison_derives_totals_ratios_and_aliases(self):
+        from decimal import Decimal
+        # Simulate document with split balance sheet liabilities/assets and alias keys
+        self.repo.create_document({
+            "document_id": "m3-doc-alias",
+            "workspace_id": self.workspace_id,
+            "user_id": USER_ID,
+            "sha256": "m3-alias-doc-hash",
+            "filename": "alias_corp.pdf",
+            "stored_filename": "alias_corp.pdf",
+            "storage_path": "",
+            "total_pages": 10,
+            "metadata": {"company_name": "Alias Corp", "fiscal_year": 2025, "currency": "INR", "unit": "CRORES"},
+        })
+        self.repo.store_financial_metrics("m3-doc-alias", [
+            {
+                "metric_name": "REVENUE_FROM_OPERATIONS",
+                "numeric_value": "1000",
+                "currency": "INR",
+                "unit": "CRORES",
+                "fiscal_year": 2025,
+                "is_calculated": False,
+                "citation": {"document_id": "m3-doc-alias", "page_number": 3, "exact_quote": "Revenue from operations: 1,000"},
+            },
+            {
+                "metric_name": "OPERATING_INCOME",
+                "numeric_value": "200",
+                "currency": "INR",
+                "unit": "CRORES",
+                "fiscal_year": 2025,
+                "is_calculated": False,
+                "citation": {"document_id": "m3-doc-alias", "page_number": 3, "exact_quote": "Operating profit: 200"},
+            },
+            {
+                "metric_name": "CURRENT_ASSETS",
+                "numeric_value": "300",
+                "currency": "INR",
+                "unit": "CRORES",
+                "fiscal_year": 2025,
+                "is_calculated": False,
+                "citation": {"document_id": "m3-doc-alias", "page_number": 4, "exact_quote": "Current assets: 300"},
+            },
+            {
+                "metric_name": "CURRENT_LIABILITIES",
+                "numeric_value": "150",
+                "currency": "INR",
+                "unit": "CRORES",
+                "fiscal_year": 2025,
+                "is_calculated": False,
+                "citation": {"document_id": "m3-doc-alias", "page_number": 4, "exact_quote": "Current liabilities: 150"},
+            },
+            {
+                "metric_name": "NON_CURRENT_LIABILITIES",
+                "numeric_value": "50",
+                "currency": "INR",
+                "unit": "CRORES",
+                "fiscal_year": 2025,
+                "is_calculated": False,
+                "citation": {"document_id": "m3-doc-alias", "page_number": 4, "exact_quote": "Non-current liabilities: 50"},
+            },
+        ])
+        result = self.comparison.compare_documents([self.doc_ids["infosys"], "m3-doc-alias"])
+        alias_co = next(c for c in result.companies if c.document_id == "m3-doc-alias")
+        by_name = {m.metric_name: m for m in alias_co.metrics}
+        self.assertEqual(by_name["REVENUE"].value, Decimal("1000"))
+        self.assertEqual(by_name["TOTAL_LIABILITIES"].value, Decimal("200"))
+        self.assertEqual(by_name["CURRENT_RATIO"].value, Decimal("2.00"))
+        self.assertEqual(by_name["OPERATING_MARGIN"].value, Decimal("20.00"))
+        self.assertEqual(by_name["CURRENT_RATIO"].page_number, 4)
+
+    def test_research_multi_doc_multi_period_related_party_and_cashflow(self):
+        # Verify deterministic multi-period extraction, related-party share math (134/1160=11.55%),
+        # and cash flow vs net loss / interest reconciliation across all docs.
+        aeth_p1 = {
+            "chunk_id": "rp-aeth-1",
+            "page_number": 1,
+            "is_table": True,
+            "text": (
+                "### Consolidated Operations (Page 1)\n"
+                "| Particulars(inUSDmillions) | FY2025 | FY2024 |\n"
+                "| --- | --- | --- |\n"
+                "| Revenuefromoperations | 1160 | 1480 |\n"
+            ),
+        }
+        aeth_p3 = {
+            "chunk_id": "rp-aeth-3",
+            "page_number": 3,
+            "is_table": False,
+            "text": (
+                "Basis for Qualified Opinion: Management recognized USD 134 million of software license "
+                "revenue in Q4 FY2025 under multi-year contracts with an unconsolidated related-party entity "
+                "(Vanguardia Holdings Ltd., controlled by a board director)."
+            ),
+        }
+        series, pg, _ = self.research._extract_multi_year_metric([aeth_p1], "REVENUE")
+        self.assertEqual(len(series), 2)
+        self.assertEqual(series[0][0], 2025)
+        self.assertEqual(str(series[0][1]), "1160")
+        self.assertEqual(str(series[1][1]), "1480")
+        self.assertEqual(pg, 1)
+
+        from unittest.mock import patch
+        self.repo.create_document({
+            "document_id": "m3-aeth-doc",
+            "workspace_id": self.workspace_id,
+            "user_id": USER_ID,
+            "sha256": "m3-aeth-hash",
+            "filename": "aetherion_fy25.pdf",
+            "stored_filename": "aetherion_fy25.pdf",
+            "storage_path": "",
+            "total_pages": 3,
+            "indexed": 1,
+            "metadata": {"company_name": "Aetherion Global Technologies Inc.", "fiscal_year": 2025, "currency": "USD", "unit": "MILLIONS"},
+        })
+        self.repo.store_financial_metrics("m3-aeth-doc", [
+            {"metric_name": "REVENUE", "numeric_value": "1160", "currency": "USD", "unit": "MILLIONS", "fiscal_year": 2025, "citation": {"document_id": "m3-aeth-doc", "page_number": 1, "exact_quote": "Revenue 1,160"}},
+            {"metric_name": "NET_INCOME", "numeric_value": "-198", "currency": "USD", "unit": "MILLIONS", "fiscal_year": 2025, "citation": {"document_id": "m3-aeth-doc", "page_number": 1, "exact_quote": "Net loss (198)"}},
+            {"metric_name": "INTEREST_EXPENSE", "numeric_value": "118", "currency": "USD", "unit": "MILLIONS", "fiscal_year": 2025, "citation": {"document_id": "m3-aeth-doc", "page_number": 1, "exact_quote": "Interest expense 118"}},
+            {"metric_name": "OPERATING_CASH_FLOW", "numeric_value": "-92", "currency": "USD", "unit": "MILLIONS", "fiscal_year": 2025, "citation": {"document_id": "m3-aeth-doc", "page_number": 2, "exact_quote": "Operating cash flow (92)"}},
+        ])
+        with patch.object(
+            self.research,
+            "_retrieve_chunks",
+            return_value=[aeth_p1, aeth_p3],
+        ):
+            rp_ans = self.research.answer_question(
+                "Identify any related-party transactions and what share of Aetherion revenue they represent.",
+                document_ids=["m3-aeth-doc"],
+                user_id=USER_ID,
+            )
+            self.assertIn("11.55%", rp_ans.answer)
+            cf_ans = self.research.answer_question(
+                "Compare Aetherion operating cash flow against its net loss and interest expense.",
+                document_ids=["m3-aeth-doc"],
+                user_id=USER_ID,
+            )
+            self.assertIn("-92", cf_ans.answer)
+            self.assertIn("-198", cf_ans.answer)
+            self.assertIn("118", cf_ans.answer)
+
     # ------------------------------------------------------------------
     # Report Agent (Milestone 4 Complete: 5 Sections)
     # ------------------------------------------------------------------

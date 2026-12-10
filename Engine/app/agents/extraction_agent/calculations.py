@@ -3,7 +3,7 @@
 Enforces zero floating-point drift and validates all inputs and denominators.
 """
 
-from decimal import Decimal, InvalidOperation, DivisionByZero
+from decimal import Decimal, InvalidOperation
 from typing import Any, Dict, Optional, Tuple
 import logging
 
@@ -28,33 +28,54 @@ def to_decimal(val: Any) -> Optional[Decimal]:
 class FinancialCalculations:
     """Computes standard corporate financial ratios and indicators deterministically."""
 
+    _MIN_DENOMINATOR = Decimal("0.01")
+    _MAX_MULTIPLE_RATIO = Decimal("100")
+    _MAX_PERCENT_RATIO = Decimal("500")
+    _MIN_PERCENT_RATIO = Decimal("-500")
+
     @staticmethod
     def calculate_gross_margin(revenue: Decimal, gross_profit: Decimal) -> Optional[Decimal]:
         """Gross Profit Margin = (Gross Profit / Revenue) * 100"""
-        if revenue is None or gross_profit is None or revenue <= Decimal("0"):
+        if revenue is None or gross_profit is None or revenue < FinancialCalculations._MIN_DENOMINATOR:
             return None
-        return round((gross_profit / revenue) * Decimal("100"), 2)
+        margin = round((gross_profit / revenue) * Decimal("100"), 2)
+        if margin > Decimal("100") or margin < FinancialCalculations._MIN_PERCENT_RATIO:
+            logger.warning("Rejected implausible gross margin %s%% (gp=%s, rev=%s)", margin, gross_profit, revenue)
+            return None
+        return margin
 
     @staticmethod
     def calculate_operating_margin(revenue: Decimal, operating_income: Decimal) -> Optional[Decimal]:
         """Operating Profit Margin = (Operating Income / Revenue) * 100"""
-        if revenue is None or operating_income is None or revenue <= Decimal("0"):
+        if revenue is None or operating_income is None or revenue < FinancialCalculations._MIN_DENOMINATOR:
             return None
-        return round((operating_income / revenue) * Decimal("100"), 2)
+        margin = round((operating_income / revenue) * Decimal("100"), 2)
+        if margin > Decimal("100") or margin < FinancialCalculations._MIN_PERCENT_RATIO:
+            logger.warning("Rejected implausible operating margin %s%% (op_inc=%s, rev=%s)", margin, operating_income, revenue)
+            return None
+        return margin
 
     @staticmethod
     def calculate_net_profit_margin(revenue: Decimal, net_income: Decimal) -> Optional[Decimal]:
         """Net Profit Margin = (Net Income / Revenue) * 100"""
-        if revenue is None or net_income is None or revenue <= Decimal("0"):
+        if revenue is None or net_income is None or revenue < FinancialCalculations._MIN_DENOMINATOR:
             return None
-        return round((net_income / revenue) * Decimal("100"), 2)
+        margin = round((net_income / revenue) * Decimal("100"), 2)
+        if margin > FinancialCalculations._MAX_PERCENT_RATIO or margin < FinancialCalculations._MIN_PERCENT_RATIO:
+            logger.warning("Rejected implausible net profit margin %s%% (ni=%s, rev=%s)", margin, net_income, revenue)
+            return None
+        return margin
 
     @staticmethod
     def calculate_current_ratio(current_assets: Decimal, current_liabilities: Decimal) -> Optional[Decimal]:
         """Current Ratio = Current Assets / Current Liabilities"""
-        if current_assets is None or current_liabilities is None or current_liabilities <= Decimal("0"):
+        if current_assets is None or current_liabilities is None or current_liabilities < FinancialCalculations._MIN_DENOMINATOR:
             return None
-        return round(current_assets / current_liabilities, 2)
+        ratio = round(current_assets / current_liabilities, 2)
+        if ratio < Decimal("0") or ratio > FinancialCalculations._MAX_MULTIPLE_RATIO:
+            logger.warning("Rejected implausible current ratio %sx (ca=%s, cl=%s)", ratio, current_assets, current_liabilities)
+            return None
+        return ratio
 
     @staticmethod
     def calculate_quick_ratio(
@@ -63,24 +84,40 @@ class FinancialCalculations:
         current_liabilities: Decimal,
     ) -> Optional[Decimal]:
         """Quick Ratio = (Current Assets - Inventory) / Current Liabilities"""
-        if current_assets is None or current_liabilities is None or current_liabilities <= Decimal("0"):
+        if current_assets is None or current_liabilities is None or current_liabilities < FinancialCalculations._MIN_DENOMINATOR:
             return None
         liquid_assets = current_assets - (inventory or Decimal("0"))
-        return round(liquid_assets / current_liabilities, 2)
+        ratio = round(liquid_assets / current_liabilities, 2)
+        if ratio < Decimal("0") or ratio > FinancialCalculations._MAX_MULTIPLE_RATIO:
+            return None
+        return ratio
 
     @staticmethod
     def calculate_debt_to_equity(total_debt: Decimal, shareholders_equity: Decimal) -> Optional[Decimal]:
         """Debt-to-Equity Ratio = Total Debt / Shareholders' Equity"""
-        if total_debt is None or shareholders_equity is None or shareholders_equity <= Decimal("0"):
+        if total_debt is None or shareholders_equity is None or shareholders_equity < FinancialCalculations._MIN_DENOMINATOR:
             return None
-        return round(total_debt / shareholders_equity, 2)
+        ratio = round(total_debt / shareholders_equity, 2)
+        if ratio < Decimal("0") or ratio > FinancialCalculations._MAX_MULTIPLE_RATIO:
+            logger.warning(
+                "Rejected implausible debt-to-equity %sx (debt=%s, equity=%s)",
+                ratio,
+                total_debt,
+                shareholders_equity,
+            )
+            return None
+        return ratio
 
     @staticmethod
     def calculate_return_on_equity(net_income: Decimal, shareholders_equity: Decimal) -> Optional[Decimal]:
         """Return on Equity (RoE) = (Net Income / Shareholders' Equity) * 100"""
-        if net_income is None or shareholders_equity is None or shareholders_equity <= Decimal("0"):
+        if net_income is None or shareholders_equity is None or shareholders_equity < FinancialCalculations._MIN_DENOMINATOR:
             return None
-        return round((net_income / shareholders_equity) * Decimal("100"), 2)
+        roe = round((net_income / shareholders_equity) * Decimal("100"), 2)
+        if roe > FinancialCalculations._MAX_PERCENT_RATIO or roe < FinancialCalculations._MIN_PERCENT_RATIO:
+            logger.warning("Rejected implausible RoE %s%% (ni=%s, eq=%s)", roe, net_income, shareholders_equity)
+            return None
+        return roe
 
     @staticmethod
     def calculate_free_cash_flow(operating_cash_flow: Decimal, capital_expenditure: Decimal) -> Optional[Decimal]:
@@ -107,7 +144,10 @@ class FinancialCalculations:
         results: Dict[str, Tuple[Decimal, str]] = {}
 
         rev = metrics.get("REVENUE")
+        cogs = metrics.get("COGS")
         gp = metrics.get("GROSS_PROFIT")
+        if gp is None and rev is not None and cogs is not None and rev > Decimal("0") and cogs >= Decimal("0"):
+            gp = rev - cogs
         op_inc = metrics.get("OPERATING_INCOME")
         net_inc = metrics.get("NET_INCOME")
         ca = metrics.get("CURRENT_ASSETS")
@@ -118,10 +158,11 @@ class FinancialCalculations:
         capex = metrics.get("CAPITAL_EXPENDITURE")
 
         # 1. Margins
-        if rev and gp:
+        if rev and gp is not None:
             gm = cls.calculate_gross_margin(rev, gp)
             if gm is not None:
-                results["GROSS_MARGIN"] = (gm, "(GROSS_PROFIT / REVENUE) * 100")
+                formula = "(GROSS_PROFIT / REVENUE) * 100" if metrics.get("GROSS_PROFIT") is not None else "((REVENUE - COGS) / REVENUE) * 100"
+                results["GROSS_MARGIN"] = (gm, formula)
 
         if rev and op_inc:
             om = cls.calculate_operating_margin(rev, op_inc)

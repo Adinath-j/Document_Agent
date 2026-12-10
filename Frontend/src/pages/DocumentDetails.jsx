@@ -2,21 +2,12 @@ import React, { useState, useEffect } from "react";
 import {
   ArrowLeft,
   FileText,
-  Building2,
-  Calendar,
-  Layers,
   Sparkles,
-  ShieldCheck,
   CheckCircle2,
   AlertTriangle,
   RefreshCw,
-  ExternalLink,
   Search,
-  Bookmark,
-  Hash,
-  Database,
   Cpu,
-  Clock,
   Trash2,
   FolderOpen,
   ArrowRight
@@ -25,7 +16,6 @@ import Button from "../components/ui/Button";
 import Badge from "../components/ui/Badge";
 import DocumentViewer from "../components/DocumentViewer";
 import CitationModal from "../components/CitationModal";
-import {  SEED_COMPANIES } from "../data/seedData";
 import api from "../services/api";
 import toast from "react-hot-toast";
 
@@ -183,6 +173,11 @@ export default function DocumentDetails({
       detail: "Financial metric extraction"
     },
     {
+      name: "Evidence Validation",
+      status: normalizeStage(stages.EVIDENCE_VALIDATION),
+      detail: "Page & quote provenance check"
+    },
+    {
       name: "Red Flag Agent",
       status: normalizeStage(stages.RED_FLAG_AGENT),
       detail: "Financial risk analysis"
@@ -193,15 +188,14 @@ export default function DocumentDetails({
     stage => stage.status === "completed"
   ).length;
   // Linked research session
-  const linkedSession = sessions.find((s) => s.id === doc.sessionId) ||
-    sessions.find((s) => s.companyIds?.includes(doc.ticker)) ||
-    sessions[0];
-
-  // Real document chunks from vector search
-  useEffect(() => {
-    setLiveChunks([]);
-    setIsLoadingChunks(false);
-  }, [doc?.id, searchChunkTerm]);
+  const linkedSession =
+    sessions.find((s) =>
+      (s.documents || []).some(
+        (sd) => (sd?.id || sd?.documentId || sd?.document_id || sd) === doc.id
+      )
+    ) ||
+    sessions.find((s) => s.id === doc.sessionId) ||
+    null;
   // useEffect(() => {
   //   let isSubscribed = true;
   //   setLiveChunks([]); // Immediately clear to prevent stale chunk leakage from previous document
@@ -685,12 +679,12 @@ export default function DocumentDetails({
                           <span className="font-mono text-purple-400 font-bold">{chunk.id}</span>
                           <span className="text-accent font-semibold">Page {chunk.page}</span>
                           <span className="text-success font-mono font-bold">
-                            Sim: {(chunk.similarityScore * 100).toFixed(1)}%
+                            Sim: {(Number(chunk.score || 0) * 100).toFixed(1)}%
                           </span>
                         </div>
                         <strong className="text-xs text-main block">{chunk.section}</strong>
                         <p className="text-xs text-muted leading-relaxed line-clamp-3">
-                          "{chunk.content}"
+                          "{chunk.text || chunk.textSnippet || ""}"
                         </p>
                         <div className="pt-2 flex-row justify-end">
                           <button
@@ -702,7 +696,7 @@ export default function DocumentDetails({
                                 company: doc.company,
                                 page: chunk.page,
                                 section: chunk.section,
-                                snippet: chunk.content
+                                snippet: chunk.text || chunk.textSnippet || ""
                               })
                             }
                           >

@@ -25,10 +25,26 @@ _FIN_METRIC_HINT_RE = re.compile(
 )
 
 
-def _format_table_markdown(extracted_table: List[List[Optional[str]]]) -> str:
-    """Convert extracted table rows into clean GitHub-flavored Markdown table format."""
+_UNIT_BANNER_RE = re.compile(
+    r"\b(?:in\s+(?:millions?|billions?|thousands?|crores?|lakhs?)|except\s+per\s+share)\b",
+    re.I,
+)
+
+
+_FIN_STMT_START_RE = re.compile(
+    r"^(?:(?:consolidated|standalone)\s+)?"
+    r"(?:balance\s+sheet|statement\s+of\s+(?:profit\s+and\s+loss|cash\s+flows?|financial\s+position|comprehensive\s+income)|"
+    r"income\s+statements?|cash\s+flows?\s+statements?)\b",
+    re.I,
+)
+
+
+def _format_table_markdown_with_banner(
+    extracted_table: List[List[Optional[str]]],
+) -> Tuple[str, str]:
+    """Convert extracted table rows into clean GitHub-flavored Markdown plus any leading banner."""
     if not extracted_table or len(extracted_table) < 2:
-        return ""
+        return "", ""
 
     # Clean whitespace and None cells
     cleaned_rows = []
@@ -37,7 +53,18 @@ def _format_table_markdown(extracted_table: List[List[Optional[str]]]) -> str:
 
     # Check for empty table
     if not any(any(cell for cell in row) for row in cleaned_rows):
-        return ""
+        return "", ""
+
+    banner_notes: List[str] = []
+    # If row 0 is a single-cell unit/title banner and row 1 carries column headers, promote row 1
+    while len(cleaned_rows) >= 3:
+        first = cleaned_rows[0]
+        non_empty = [c for c in first if c]
+        if len(non_empty) == 1 and (_UNIT_BANNER_RE.search(non_empty[0]) or len(cleaned_rows[1]) >= 2):
+            banner_notes.append(non_empty[0])
+            cleaned_rows = cleaned_rows[1:]
+        else:
+            break
 
     headers = cleaned_rows[0]
     separator = ["---"] * len(headers)
@@ -52,7 +79,13 @@ def _format_table_markdown(extracted_table: List[List[Optional[str]]]) -> str:
         padded_row = row + [""] * (len(headers) - len(row))
         lines.append("| " + " | ".join(padded_row[: len(headers)]) + " |")
 
-    return "\n".join(lines)
+    return "\n".join(lines), " | ".join(banner_notes)
+
+
+def _format_table_markdown(extracted_table: List[List[Optional[str]]]) -> str:
+    """Convert extracted table rows into clean GitHub-flavored Markdown."""
+    md_table, _ = _format_table_markdown_with_banner(extracted_table)
+    return md_table
 
 
 class ParsedPage:
@@ -118,11 +151,39 @@ class PyMuPDFParser(DocumentParserInterface):
                 page_num = page_idx + 1
                 page_text = page.get_text("text").strip()
 
-                for line in page_text.splitlines()[:5]:
-                    stripped = line.strip()
-                    if stripped.isupper() and 4 < len(stripped) < 60:
-                        current_section = stripped
+                page_lines = [line.strip() for line in page_text.splitlines() if line.strip()]
+                # Prefer explicit financial statement titles over generic cover/TOC headers
+                matched_section = None
+                for line in page_lines[:12]:
+                    if "....." in line or ". . ." in line:
+                        continue
+                    if (_FIN_STMT_START_RE.match(line) or _FIN_TABLE_STRONG_RE.search(line)) and len(line) < 100:
+                        matched_section = line
                         break
+                if not matched_section and any(
+                    ln.lower() in ("assets", "equity and liabilities", "equityandliabilities")
+                    for ln in page_lines[:15]
+                ):
+                    matched_section = (
+                        "Consolidated Balance Sheet"
+                        if "consolidated" in page_text.lower()
+                        else "Balance Sheet"
+                    )
+                if not matched_section:
+                    for line in page_lines[:5]:
+                        if (
+                            line.isupper()
+                            and 4 < len(line) < 60
+                            and line not in {"CONTENTS", "TABLE OF CONTENTS", "INDEX"}
+                        ):
+                            matched_section = line
+                            break
+                if matched_section:
+                    current_section = matched_section
+                elif "function-wise" in current_section.lower() and any(
+                    kw in page_text.lower() for kw in ("non-current assets", "equity and liabilities", "cash flows")
+                ):
+                    current_section = "Financial Statements"
 
                 page_records.append((page_idx, page_text, current_section))
 
@@ -141,16 +202,22 @@ class PyMuPDFParser(DocumentParserInterface):
                     metric_hits = len(_FIN_METRIC_HINT_RE.findall(page_text))
                     if strong_hits == 0 and metric_hits < 3:
                         continue
-                    score = strong_hits * 10 + metric_hits * 2 + min(num_count, 40)
+                    cons_bonus = 25 if "consolidated" in page_text.lower() and strong_hits > 0 else 0
+                    score = strong_hits * 20 + cons_bonus + metric_hits * 2 + min(num_count, 40)
                     scored.append((score, page_idx))
                 scored.sort(key=lambda item: (-item[0], item[1]))
-                table_candidate_indices = {idx for _, idx in scored[:25]}
+                table_candidate_indices = {idx for _, idx in scored[:80]}
 
-            table_deadline = time.monotonic() + 15.0
+            table_deadline = time.monotonic() + 60.0
 
             for page_idx, page_text, section in page_records:
                 page_num = page_idx + 1
                 extracted_tables: List[Dict[str, Any]] = []
+                preamble_lines = [
+                    ln.strip()
+                    for ln in page_text.splitlines()[:10]
+                    if ln.strip() and (_FIN_TABLE_STRONG_RE.search(ln) or _UNIT_BANNER_RE.search(ln))
+                ]
 
                 should_scan = page_idx in table_candidate_indices and (
                     total_pages <= 30 or time.monotonic() < table_deadline
@@ -158,16 +225,19 @@ class PyMuPDFParser(DocumentParserInterface):
                 if should_scan:
                     page = doc[page_idx]
                     try:
-                        if total_pages <= 30 or len(page.get_drawings()) <= 1500:
+                        has_strong_header = bool(_FIN_TABLE_STRONG_RE.search(page_text))
+                        if total_pages <= 30 or has_strong_header or len(page.get_drawings()) <= 6000:
                             tables_obj = page.find_tables()
                             for t_idx, tab in enumerate(tables_obj.tables):
                                 tab_data = tab.extract()
                                 if tab_data and len(tab_data) >= 2:
-                                    md_table = _format_table_markdown(tab_data)
+                                    md_table, banner = _format_table_markdown_with_banner(tab_data)
                                     if md_table:
+                                        preamble_parts = list(dict.fromkeys(preamble_lines + ([banner] if banner else [])))
                                         extracted_tables.append({
                                             "table_index": t_idx + 1,
                                             "markdown": md_table,
+                                            "preamble": " | ".join(preamble_parts),
                                             "row_count": len(tab_data),
                                             "col_count": len(tab_data[0]) if tab_data else 0,
                                         })

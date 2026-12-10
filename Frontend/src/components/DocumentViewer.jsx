@@ -6,18 +6,11 @@ import {
   ChevronRight,
   ZoomIn,
   ZoomOut,
-  Maximize2,
   ExternalLink,
-  Search,
-  CheckCircle2,
   Bookmark,
-  Layers,
   Sparkles,
-  FileCheck2,
-  Eye,
   ShieldCheck
 } from "lucide-react";
-import Button from "./ui/Button";
 import Badge from "./ui/Badge";
 
 export default function DocumentViewer({

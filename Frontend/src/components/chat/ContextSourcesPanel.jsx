@@ -8,14 +8,10 @@ import {
   Square,
   ShieldCheck,
   ExternalLink,
-  Building2,
-  Calendar,
-  Layers,
   Copy,
   Check,
   X,
   Eye,
-  Trash2,
   FolderOpen
 } from "lucide-react";
 import { SEED_COMPANIES } from "../../data/seedData";
@@ -87,7 +83,7 @@ export default function ContextSourcesPanel({
     <>
       {/* Mobile Backdrop */}
       <div
-        className="fin-panel-backdrop lg:hidden"
+        className="fin-panel-backdrop"
         onClick={onClose}
         aria-hidden="true"
       />

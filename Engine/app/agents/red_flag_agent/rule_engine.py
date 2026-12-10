@@ -6,7 +6,6 @@ cash flow, and liquidity risk rules using Python Decimal.
 
 from decimal import Decimal
 import logging
-from typing import Any, Dict, List, Optional
 from uuid import uuid4
 
 from app.schemas.agents import (
@@ -15,7 +14,6 @@ from app.schemas.agents import (
     RedFlagFinding,
     RiskCategory,
     RiskSeverity,
-    SourceCitation,
 )
 
 logger = logging.getLogger(__name__)

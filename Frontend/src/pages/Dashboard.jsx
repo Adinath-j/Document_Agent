@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useMemo } from "react";
 import {
   FileText,
   Building2,
@@ -6,14 +6,10 @@ import {
   PlusCircle,
   Upload,
   ArrowRight,
-  TrendingUp,
-  ShieldCheck,
   FileCheck2,
   Trash2,
-  ExternalLink,
   BarChart3
 } from "lucide-react";
-import { Card, CardHeader, CardTitle, CardContent } from "../components/ui/Card";
 import Button from "../components/ui/Button";
 import Badge from "../components/ui/Badge";
 import {
@@ -24,7 +20,6 @@ import {
   TableHead,
   TableCell
 } from "../components/ui/Table";
-import EmptyState from "../components/ui/EmptyState";
 import { AGENT_PIPELINE_STAGES } from "../data/seedData";
 import { api } from "../services/api";
 
@@ -38,24 +33,29 @@ export default function Dashboard({
   onOpenCreateModal
 }) {
   // Derive distinct companies from user's sessions & uploaded documents
-  const entitiesSet = new Set();
-  sessions.forEach((s) => {
-    if (s.company && s.company !== "General") entitiesSet.add(s.company);
-    if (s.companyIds && Array.isArray(s.companyIds)) {
-      s.companyIds.forEach((id) => entitiesSet.add(id));
-    }
-  });
-  documents.forEach((d) => {
-    if (d.ticker) entitiesSet.add(d.ticker);
-    else if (d.company) entitiesSet.add(d.company);
-  });
-  const entitiesList = Array.from(entitiesSet);
+  const entitiesList = useMemo(() => {
+    const entitiesSet = new Set();
+    sessions.forEach((s) => {
+      if (s.company && s.company !== "General") entitiesSet.add(s.company);
+      if (s.companyIds && Array.isArray(s.companyIds)) {
+        s.companyIds.forEach((id) => entitiesSet.add(id));
+      }
+    });
+    documents.forEach((d) => {
+      if (d.ticker) entitiesSet.add(d.ticker);
+      else if (d.company) entitiesSet.add(d.company);
+    });
+    return Array.from(entitiesSet);
+  }, [sessions, documents]);
 
-  const totalChunks = documents.reduce((acc, c) => acc + (c.chunksCount || c.chunks || 0), 0);
-  const totalPages = documents.reduce((acc, c) => acc + (c.pages || 0), 0);
-
-  // Recent Documents Data (computed from actual uploaded documents)
-  const recentDocuments = documents.slice(0, 5);
+  const { totalChunks, totalPages, recentDocuments } = useMemo(
+    () => ({
+      totalChunks: documents.reduce((acc, c) => acc + (c.chunksCount || c.chunks || 0), 0),
+      totalPages: documents.reduce((acc, c) => acc + (c.pages || 0), 0),
+      recentDocuments: documents.slice(0, 5)
+    }),
+    [documents]
+  );
 
   // Load generated reports via authenticated API with safe fallback
   const [reports, setReports] = useState([]);

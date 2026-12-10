@@ -1,3 +1,5 @@
+import threading
+import weakref
 from sqlalchemy import text
 
 from app.infrastructure.database import (
@@ -6,6 +8,10 @@ from app.infrastructure.database import (
     get_database_repository,
 )
 from app.schemas.research import GeneratedReport
+
+_SCHEMA_LOCK = threading.Lock()
+_INITIALIZED_PG_ENGINES: "weakref.WeakSet" = weakref.WeakSet()
+_INITIALIZED_SQLITE_PATHS: set = set()
 
 
 class ReportRepository:
@@ -33,41 +39,60 @@ class ReportRepository:
         raise RuntimeError("Report persistence requires SQLite or PostgreSQL")
 
     def _init_sqlite_schema(self) -> None:
-        with self.repo._get_connection() as conn:
-            conn.execute(
-                """
-                CREATE TABLE IF NOT EXISTS ai_saved_reports (
-                    report_id TEXT PRIMARY KEY,
-                    user_id TEXT NOT NULL,
-                    generated_at TEXT NOT NULL,
-                    report_json TEXT NOT NULL
-                )
-                """
-            )
-            conn.execute(
-                """
-                CREATE INDEX IF NOT EXISTS
-                idx_saved_reports_user
-                ON ai_saved_reports(user_id)
-                """
-            )
-
-    def _init_postgres_schema(self) -> None:
-        with self._engine.begin() as conn:
-            conn.execute(
-                text(
+        db_key = str(getattr(self.repo, "db_path", id(self.repo)))
+        if db_key in _INITIALIZED_SQLITE_PATHS:
+            return
+        with _SCHEMA_LOCK:
+            if db_key in _INITIALIZED_SQLITE_PATHS:
+                return
+            with self.repo._get_connection() as conn:
+                conn.execute(
                     """
                     CREATE TABLE IF NOT EXISTS ai_saved_reports (
-                        report_id VARCHAR(64) PRIMARY KEY,
-                        user_id VARCHAR(64) NOT NULL,
-                        generated_at VARCHAR(64) NOT NULL,
-                        report_json JSONB NOT NULL
-                    );
-                    CREATE INDEX IF NOT EXISTS idx_saved_reports_user
-                    ON ai_saved_reports(user_id);
+                        report_id TEXT PRIMARY KEY,
+                        user_id TEXT NOT NULL,
+                        generated_at TEXT NOT NULL,
+                        report_json TEXT NOT NULL
+                    )
                     """
                 )
-            )
+                conn.execute(
+                    """
+                    CREATE INDEX IF NOT EXISTS
+                    idx_saved_reports_user
+                    ON ai_saved_reports(user_id)
+                    """
+                )
+            _INITIALIZED_SQLITE_PATHS.add(db_key)
+
+    def _init_postgres_schema(self) -> None:
+        if self._engine in _INITIALIZED_PG_ENGINES:
+            return
+        with _SCHEMA_LOCK:
+            if self._engine in _INITIALIZED_PG_ENGINES:
+                return
+            with self._engine.begin() as conn:
+                conn.execute(
+                    text(
+                        """
+                        CREATE TABLE IF NOT EXISTS ai_saved_reports (
+                            report_id VARCHAR(64) PRIMARY KEY,
+                            user_id VARCHAR(64) NOT NULL,
+                            generated_at VARCHAR(64) NOT NULL,
+                            report_json JSONB NOT NULL
+                        )
+                        """
+                    )
+                )
+                conn.execute(
+                    text(
+                        """
+                        CREATE INDEX IF NOT EXISTS idx_saved_reports_user
+                        ON ai_saved_reports(user_id)
+                        """
+                    )
+                )
+            _INITIALIZED_PG_ENGINES.add(self._engine)
 
     @staticmethod
     def _deserialize_report(payload) -> GeneratedReport:

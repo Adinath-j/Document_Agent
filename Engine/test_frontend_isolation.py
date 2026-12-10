@@ -19,19 +19,13 @@ class TestFrontendIsolation(unittest.TestCase):
         )
 
     def test_report_storage_disabled(self):
-        content = self.read("data/reportData.js")
-        self.assertNotIn("localStorage.getItem(", content)
-        self.assertNotIn("localStorage.setItem(", content)
+        self.assertFalse((FRONTEND / "data/reportData.js").exists())
 
     def test_knowledge_storage_disabled(self):
-        content = self.read("data/knowledgeBaseData.js")
-        self.assertNotIn("localStorage.getItem(", content)
-        self.assertNotIn("localStorage.setItem(", content)
+        self.assertFalse((FRONTEND / "data/knowledgeBaseData.js").exists())
 
     def test_orchestration_storage_disabled(self):
-        content = self.read("data/orchestrationData.js")
-        self.assertNotIn("localStorage.getItem(", content)
-        self.assertNotIn("localStorage.setItem(", content)
+        self.assertFalse((FRONTEND / "data/orchestrationData.js").exists())
 
     def test_chat_storage_disabled(self):
         content = self.read("data/researchChatData.js")

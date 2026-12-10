@@ -103,6 +103,22 @@ class TestFinancialCalculations(unittest.TestCase):
         self.assertEqual(ratios["CURRENT_RATIO"][0], Decimal("1.59"))
         self.assertEqual(ratios["FREE_CASH_FLOW"][0], Decimal("1750.00"))
 
+    def test_near_zero_and_corrupted_ratio_guards(self):
+        # Near-zero equity must not produce 2500x debt-to-equity
+        self.assertIsNone(
+            FinancialCalculations.calculate_debt_to_equity(Decimal("2500"), Decimal("0.001"))
+        )
+        self.assertIsNone(
+            FinancialCalculations.calculate_debt_to_equity(Decimal("50000"), Decimal("10"))
+        )
+        # Near-zero current liabilities or gross profit > revenue (>100% margin) must be rejected
+        self.assertIsNone(
+            FinancialCalculations.calculate_current_ratio(Decimal("1000"), Decimal("0.005"))
+        )
+        self.assertIsNone(
+            FinancialCalculations.calculate_gross_margin(Decimal("1000"), Decimal("1500"))
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

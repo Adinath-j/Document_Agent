@@ -10,19 +10,12 @@ import {
   Sparkles,
   CheckCircle2,
   AlertTriangle,
-  Building2,
   Calendar,
-  Layers,
-  Clock,
   ExternalLink,
   ChevronRight,
-  ShieldCheck,
-  FolderOpen,
   LayoutGrid,
   List,
   X,
-  FileCheck2,
-  Plus,
   Bot,
   Database
 } from "lucide-react";
@@ -38,14 +31,10 @@ import {
 } from "../components/ui/Table";
 import { Dialog } from "../components/ui/Dialog";
 import EmptyState from "../components/ui/EmptyState";
-import {
-  getStoredDocuments,
-  saveStoredDocuments,
-  DOCUMENT_TYPES,
-  PROCESSING_STATUSES,
-  formatFileSize
-} from "../data/documentData";
+import { DOCUMENT_TYPES } from "../data/documentData";
 import toast from "react-hot-toast";
+
+const PROCESSING_STATUSES = ["Completed", "Processing", "Queued", "Failed"];
 import api from "../services/api";
 import UploadDocument from "./UploadDocument";
 import DocumentDetails from "./DocumentDetails";
@@ -216,8 +205,11 @@ export default function DocumentLibrary({
 
   // Summary Metrics
   const totalCount = documents.length;
-  const readyCount = documents.filter((d) => d.status === "Ready").length;
-  const inFlightCount = documents.filter((d) => ["Parsing", "Chunking", "Indexing", "Uploaded"].includes(d.status)).length;
+  const readyCount = useMemo(() => documents.filter((d) => d.status === "Ready").length, [documents]);
+  const inFlightCount = useMemo(
+    () => documents.filter((d) => ["Queued", "Processing", "Parsing", "Chunking", "Indexing"].includes(d.status)).length,
+    [documents]
+  );
   useEffect(() => {
     if (inFlightCount === 0) return;
 
@@ -247,15 +239,14 @@ export default function DocumentLibrary({
       clearTimeout(timer);
     };
   }, [inFlightCount]);
-  const seedCount = documents.filter((d) => d.isSeed).length;
+  const seedCount = useMemo(() => documents.filter((d) => d.isSeed).length, [documents]);
 
   // Document Handlers
   async function handleDocumentUploaded(newDoc) {
     try {
-      const updated = await api.listDocuments();
+      const updated = (await onUpdateDocuments?.()) || (await api.listDocuments());
 
       setDocuments(updated);
-      onUpdateDocuments?.(updated);
       setSelectedDocId(newDoc.id);
 
     } catch (err) {
@@ -314,7 +305,7 @@ export default function DocumentLibrary({
 
   function handleOpenSession(targetSession) {
     if (setActiveSession) setActiveSession(targetSession);
-    if (setPage) setPage("Research Workspace");
+    if (setPage) setPage("Analysis");
   }
 
   function handleResetFilters() {
@@ -541,11 +532,15 @@ export default function DocumentLibrary({
               onChange={(e) => setTypeFilter(e.target.value)}
             >
               <option value="all">All Document Types</option>
-              {DOCUMENT_TYPES.map((dt) => (
-                <option key={dt} value={dt}>
-                  {dt}
-                </option>
-              ))}
+              {DOCUMENT_TYPES.map((dt) => {
+                const value = typeof dt === "string" ? dt : dt.value;
+                const label = typeof dt === "string" ? dt : dt.label;
+                return (
+                  <option key={value} value={value}>
+                    {label}
+                  </option>
+                );
+              })}
             </select>
           </div>
 

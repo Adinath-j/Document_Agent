@@ -170,6 +170,14 @@ CREATE TABLE IF NOT EXISTS session_documents (
     added_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
     PRIMARY KEY (session_id, document_id)
 );
+
+CREATE TABLE IF NOT EXISTS local_users (
+    user_id VARCHAR(64) PRIMARY KEY,
+    email VARCHAR(255) UNIQUE NOT NULL,
+    full_name VARCHAR(255) NOT NULL,
+    password_hash TEXT NOT NULL,
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+);
 """
 
 SQLITE_SCHEMA_SQL = """
@@ -327,5 +335,13 @@ CREATE TABLE IF NOT EXISTS session_documents (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_ai_documents_user_sha256
 ON ai_documents(user_id, sha256);
+
+CREATE TABLE IF NOT EXISTS local_users (
+    user_id TEXT PRIMARY KEY,
+    email TEXT UNIQUE NOT NULL,
+    full_name TEXT NOT NULL,
+    password_hash TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
 
 """

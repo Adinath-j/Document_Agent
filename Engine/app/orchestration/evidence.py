@@ -30,11 +30,19 @@ STOPWORDS = {
 _CALCULATED_NAME_RE = re.compile(r"\b[A-Z][A-Z0-9_]{2,}\b")
 
 
+def _strip_thousands_commas(text: str) -> str:
+    """Normalize NFKC unicode and strip numeric thousands-commas without merging separate tokens."""
+    normalized = unicodedata.normalize("NFKC", text or "")
+    # Remove commas strictly between digits (e.g. 14,300 or 1,53,670 -> 14300 / 153670)
+    # without collapsing whitespace across adjacent columns (e.g. "2024 14,300").
+    return re.sub(r"(?<=\d),(?=\d)", "", normalized)
+
+
 def normalize_text(text: str) -> str:
-    """Lowercase, unicode-normalize, and collapse punctuation for comparison."""
+    """Lowercase, unicode-normalize, strip numeric thousands commas, and collapse punctuation."""
     if not text:
         return ""
-    normalized = unicodedata.normalize("NFKC", str(text)).lower()
+    normalized = _strip_thousands_commas(str(text)).lower()
     normalized = normalized.replace("|", " ")
     normalized = re.sub(r"[^a-z0-9.%]+", " ", normalized)
     return " ".join(normalized.split())
@@ -49,9 +57,9 @@ def _meaningful_tokens(text: str) -> List[str]:
 
 
 def _numbers(text: str) -> Set[str]:
-    """Return normalized numeric literals present in text (commas removed)."""
-    compact = re.sub(r"[,\s]", "", text or "")
-    return {n.lstrip("0") or "0" for n in re.findall(r"\d+(?:\.\d+)?", compact)}
+    """Return normalized numeric literals present in text (thousands commas removed)."""
+    cleaned = _strip_thousands_commas(text)
+    return {n.lstrip("0") or "0" for n in re.findall(r"\d+(?:\.\d+)?", cleaned)}
 
 
 def _value_variants(value: Any) -> Set[str]:
@@ -72,18 +80,31 @@ def _value_variants(value: Any) -> Set[str]:
 def value_present_on_page(value: Any, page_text: str) -> bool:
     """Check whether an exact numeric value occurs on the page.
 
-    Separators (commas/spaces) are ignored; digit boundaries are respected so
-    that ``14300`` is not accepted merely because ``143000`` appears.
+    Thousands commas are ignored while preserving whitespace boundaries so
+    separate column numbers like ``2024 14,300`` never concatenate, and
+    ``14300`` is not accepted merely because ``143000`` appears. Negative values
+    also match accounting parentheses notation such as ``(1,587)``.
     """
     variants = _value_variants(value)
     if not variants:
         return False
 
-    compact_page = re.sub(r"[,\s]", "", page_text or "")
+    try:
+        dec_val = Decimal(str(value))
+    except (InvalidOperation, ValueError, TypeError):
+        dec_val = None
+
+    cleaned_page = _strip_thousands_commas(page_text)
     for variant in variants:
         pattern = r"(?<![\d.])" + re.escape(variant) + r"(?:\.0+)?(?![\d])"
-        if re.search(pattern, compact_page):
+        if re.search(pattern, cleaned_page):
             return True
+    if dec_val is not None and dec_val < 0:
+        abs_variants = _value_variants(abs(dec_val))
+        for abs_v in abs_variants:
+            paren_pat = r"\(\s*" + re.escape(abs_v) + r"(?:\.0+)?\s*\)"
+            if re.search(paren_pat, cleaned_page):
+                return True
     return False
 
 

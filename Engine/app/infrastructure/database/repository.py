@@ -204,6 +204,24 @@ class DatabaseRepositoryInterface(ABC):
     def get_queue_stats(self) -> Dict[str, int]:
         pass
 
+    @abstractmethod
+    def create_local_user(
+        self,
+        email: str,
+        full_name: str,
+        password_hash: str,
+        user_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        pass
+
+    @abstractmethod
+    def get_local_user_by_email(self, email: str) -> Optional[Dict[str, Any]]:
+        pass
+
+    @abstractmethod
+    def get_local_user_by_id(self, user_id: str) -> Optional[Dict[str, Any]]:
+        pass
+
 
 class SQLiteRepository(DatabaseRepositoryInterface):
     """Zero-dependency local SQLite implementation of the database repository."""
@@ -2027,40 +2045,6 @@ class SQLiteRepository(DatabaseRepositoryInterface):
                 results.append(item)
             return results
 
-    def is_healthy(self) -> bool:
-        """Check if SQLite database is responsive."""
-        try:
-            with self._get_connection() as conn:
-                res = conn.execute("SELECT 1").fetchone()
-                return res is not None
-        except Exception:
-            return False
-
-    def recover_stale_jobs(self) -> int:
-        """Recover jobs left in PROCESSING state from previous crashes."""
-        with self._get_connection() as conn:
-            res = conn.execute(
-                """
-                UPDATE ai_processing_jobs
-                SET status = 'QUEUED', current_stage = 'RECOVERED_FROM_CRASH'
-                WHERE status = 'PROCESSING'
-                """
-            )
-            count = res.rowcount
-            if count > 0:
-                logger.info("Recovered %d orphaned job(s) from previous run back to QUEUED state.", count)
-            return count
-
-    def get_queue_stats(self) -> Dict[str, int]:
-        """Return counts of queued and in-flight processing jobs."""
-        with self._get_connection() as conn:
-            q_row = conn.execute("SELECT COUNT(*) as c FROM ai_processing_jobs WHERE status = 'QUEUED'").fetchone()
-            p_row = conn.execute("SELECT COUNT(*) as c FROM ai_processing_jobs WHERE status = 'PROCESSING'").fetchone()
-            return {
-                "queued_jobs": q_row["c"] if q_row else 0,
-                "processing_jobs": p_row["c"] if p_row else 0,
-            }
-
     # =========================================================================
     # Milestone 3: Research Session Conversation Context
     # =========================================================================
@@ -2132,6 +2116,55 @@ class SQLiteRepository(DatabaseRepositoryInterface):
             )
             return res.rowcount
 
+    def create_local_user(
+        self,
+        email: str,
+        full_name: str,
+        password_hash: str,
+        user_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        clean_email = email.strip().lower()
+        clean_name = (full_name or "").strip() or clean_email.split("@")[0]
+        uid = user_id or str(uuid4())
+        now = utc_now_iso()
+        with self._get_connection() as conn:
+            existing = conn.execute(
+                "SELECT 1 FROM local_users WHERE email = ?",
+                (clean_email,),
+            ).fetchone()
+            if existing:
+                raise ValueError("An account with this email already exists.")
+            conn.execute(
+                """
+                INSERT INTO local_users (user_id, email, full_name, password_hash, created_at)
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                (uid, clean_email, clean_name, password_hash, now),
+            )
+        return {
+            "user_id": uid,
+            "email": clean_email,
+            "full_name": clean_name,
+            "created_at": now,
+        }
+
+    def get_local_user_by_email(self, email: str) -> Optional[Dict[str, Any]]:
+        clean_email = email.strip().lower()
+        with self._get_connection() as conn:
+            row = conn.execute(
+                "SELECT * FROM local_users WHERE email = ?",
+                (clean_email,),
+            ).fetchone()
+            return dict(row) if row else None
+
+    def get_local_user_by_id(self, user_id: str) -> Optional[Dict[str, Any]]:
+        with self._get_connection() as conn:
+            row = conn.execute(
+                "SELECT * FROM local_users WHERE user_id = ?",
+                (user_id,),
+            ).fetchone()
+            return dict(row) if row else None
+
 
 class SupabasePostgresRepository(DatabaseRepositoryInterface):
     """Production Supabase PostgreSQL repository interface.
@@ -2161,6 +2194,7 @@ class SupabasePostgresRepository(DatabaseRepositoryInterface):
                 pool_recycle=300,
                 pool_size=5,
                 max_overflow=10,
+                connect_args={"connect_timeout": 3},
             )
             # Test connectivity
             with self._engine.connect() as conn:
@@ -2843,6 +2877,13 @@ class SupabasePostgresRepository(DatabaseRepositoryInterface):
                 )
                 conn.execute(
                     text("DELETE FROM session_documents WHERE session_id = :s_id"),
+                    {"s_id": session_id},
+                )
+                conn.execute(
+                    text(
+                        "UPDATE ai_processing_jobs SET status = 'CANCELLED', current_stage = 'SESSION_DELETED', session_id = NULL "
+                        "WHERE session_id = :s_id AND status IN ('QUEUED', 'PENDING')"
+                    ),
                     {"s_id": session_id},
                 )
                 for table in (
@@ -3780,6 +3821,67 @@ class SupabasePostgresRepository(DatabaseRepositoryInterface):
             except Exception as e:
                 logger.debug("Postgres error in clear_research_messages: %s", e)
         return self._fallback_repo.clear_research_messages(session_id)
+
+    def create_local_user(
+        self,
+        email: str,
+        full_name: str,
+        password_hash: str,
+        user_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        if self._is_connected and self._engine:
+            clean_email = email.strip().lower()
+            clean_name = (full_name or "").strip() or clean_email.split("@")[0]
+            uid = user_id or str(uuid4())
+            with self._engine.begin() as conn:
+                existing = conn.execute(
+                    text("SELECT 1 FROM local_users WHERE email = :email"),
+                    {"email": clean_email},
+                ).first()
+                if existing:
+                    raise ValueError("An account with this email already exists.")
+                conn.execute(
+                    text(
+                        """
+                        INSERT INTO local_users (user_id, email, full_name, password_hash, created_at)
+                        VALUES (:user_id, :email, :full_name, :password_hash, NOW())
+                        """
+                    ),
+                    {
+                        "user_id": uid,
+                        "email": clean_email,
+                        "full_name": clean_name,
+                        "password_hash": password_hash,
+                    },
+                )
+            return {
+                "user_id": uid,
+                "email": clean_email,
+                "full_name": clean_name,
+                "created_at": utc_now_iso(),
+            }
+        return self._fallback_repo.create_local_user(email, full_name, password_hash, user_id=user_id)
+
+    def get_local_user_by_email(self, email: str) -> Optional[Dict[str, Any]]:
+        if self._is_connected and self._engine:
+            clean_email = email.strip().lower()
+            with self._engine.connect() as conn:
+                row = conn.execute(
+                    text("SELECT * FROM local_users WHERE email = :email"),
+                    {"email": clean_email},
+                ).mappings().first()
+                return self._format_row(row) if row else None
+        return self._fallback_repo.get_local_user_by_email(email)
+
+    def get_local_user_by_id(self, user_id: str) -> Optional[Dict[str, Any]]:
+        if self._is_connected and self._engine:
+            with self._engine.connect() as conn:
+                row = conn.execute(
+                    text("SELECT * FROM local_users WHERE user_id = :user_id"),
+                    {"user_id": user_id},
+                ).mappings().first()
+                return self._format_row(row) if row else None
+        return self._fallback_repo.get_local_user_by_id(user_id)
 
 
 _repository_instance: Optional[DatabaseRepositoryInterface] = None

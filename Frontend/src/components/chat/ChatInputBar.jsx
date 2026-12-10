@@ -1,6 +1,5 @@
 import React, { useRef, useEffect } from "react";
-import { Send, Sparkles, CornerDownLeft, HelpCircle, Layers } from "lucide-react";
-import { SUGGESTED_RESEARCH_QUESTIONS } from "../../data/researchChatData";
+import { Send } from "lucide-react";
 
 export default function ChatInputBar({
   inputValue,

@@ -1,7 +1,7 @@
 import React, { useState } from "react";
 import { Dialog } from "./ui/Dialog";
 import Button from "./ui/Button";
-import { PlusCircle, Building2, AlertTriangle, ShieldCheck } from "lucide-react";
+import { PlusCircle, AlertTriangle } from "lucide-react";
 import { SEED_COMPANIES } from "../data/seedData";
 
 export default function CreateSessionModal({ open, onClose, onCreateSession }) {

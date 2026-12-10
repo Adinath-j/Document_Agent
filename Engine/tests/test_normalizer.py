@@ -70,6 +70,21 @@ class TestFinancialNormalizer(unittest.TestCase):
             Decimal("-1234.50"),
         )
 
+    def test_currency_aware_unit_default(self):
+        currency = FinancialNormalizer.detect_currency("Consolidated Statements ($)")
+        self.assertEqual(currency, "USD")
+        self.assertEqual(FinancialNormalizer.detect_unit("Revenue $245,122", currency=currency), "MILLIONS")
+        self.assertEqual(FinancialNormalizer.detect_unit("Amounts in ₹", currency="INR"), "CRORES")
+
+    def test_detect_fiscal_year_and_explicit_unit_priority(self):
+        # Prior years / stale narrative should not override latest FY header
+        text = "Copyright 2021. Consolidated Results for 2023, 2024 and FY 2025. Revenue increased $19.1 billion."
+        self.assertEqual(FinancialNormalizer.detect_fiscal_year(text), 2025)
+        self.assertEqual(
+            FinancialNormalizer.detect_unit("Statements (In USD Millions)\nRevenue increased $19.1 billion.", currency="USD"),
+            "MILLIONS",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

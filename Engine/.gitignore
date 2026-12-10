@@ -22,17 +22,31 @@ ENV/
 .env
 .env.*
 !.env.example
+.local_auth_secret
 *.pem
 *.key
+*.cert
 *.secret
 
-# Local Relational Database & State
+# Local Relational Database & Backups
 *.db
 *.db-journal
+*.db.backup
+*.db.*.backup
+*.bak
+*.tmp
 *.sqlite
 *.sqlite3
 documents.db
 test_*.db
+
+# Slides, Docs & Uploaded/Generated PDFs
+*.ppt
+*.pptx
+*.doc
+*.docx
+*.pdf
+!seed_documents/*.pdf
 
 # Vector Storage & Caches
 chroma_db/

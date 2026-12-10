@@ -26,6 +26,16 @@ class Settings(BaseSettings):
     debug: bool = Field(default=True)
     port: int = Field(default=8000)
 
+    # Authentication: 'auto', 'supabase', or 'local'
+    auth_mode: str = Field(
+        default="auto",
+        description="Authentication mode: 'auto', 'supabase', or 'local'",
+    )
+    local_auth_secret: Optional[str] = Field(
+        default=None,
+        description="Optional HMAC secret for signing local JWT access tokens",
+    )
+
     # Database: Supabase PostgreSQL / SQLite Dual-Mode
     database_url: Optional[str] = Field(
         default=None,

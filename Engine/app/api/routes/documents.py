@@ -5,7 +5,6 @@ from typing import List, Optional
 from fastapi import APIRouter, File, HTTPException, Query, UploadFile, Depends
 from starlette.concurrency import run_in_threadpool
 from app.api.dependencies.auth import get_current_user
-from fastapi.responses import FileResponse
 from fastapi import BackgroundTasks
 
 from app.orchestration.automatic_processing import (
@@ -14,7 +13,7 @@ from app.orchestration.automatic_processing import (
 from app.agents.document_agent import DocumentAgentService
 from app.infrastructure.database import get_database_repository
 from app.infrastructure.storage import get_file_storage
-from app.schemas.document import DocumentSummary, DocumentUploadResponse, SeedDocumentResult
+from app.schemas.document import DocumentSummary, DocumentUploadResponse
 from app.infrastructure.vector_store import get_vector_store
 
 from app.api.dependencies.ownership import (

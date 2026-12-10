@@ -1,14 +1,13 @@
-import React, { useState, useEffect, useRef } from "react";
+import React, { useState, useEffect, useRef, useMemo } from "react";
 import {
   Bot,
   ShieldCheck,
   AlertTriangle,
   Trash2,
   FileText,
-  X,
-  RefreshCw,
   SlidersHorizontal,
   ChevronRight,
+  X,
   FolderOpen
 } from "lucide-react";
 import ChatMessageItem from "../components/chat/ChatMessageItem";
@@ -16,12 +15,7 @@ import ContextSourcesPanel from "../components/chat/ContextSourcesPanel";
 import ChatInputBar from "../components/chat/ChatInputBar";
 import CitationDetailsModal from "../components/chat/CitationDetailsModal";
 import DocumentViewer from "../components/DocumentViewer";
-import {
-  SUGGESTED_RESEARCH_QUESTIONS,
-  getStoredChatHistory,
-  saveStoredChatHistory,
-  clearStoredChatHistory
-} from "../data/researchChatData";
+import { SUGGESTED_RESEARCH_QUESTIONS } from "../data/researchChatData";
 import api from "../services/api";
 
 function mapCitation(citation, index = 0) {
@@ -135,14 +129,26 @@ export default function ConversationalResearch({
     }
   }, [initialDocumentsProp]);
 
+  const activeSessionDocIds = useMemo(() => {
+    return new Set(
+      (activeSession?.documents || [])
+        .map((d) => (typeof d === "string" ? d : d?.id || d?.documentId || d?.document_id))
+        .filter(Boolean)
+    );
+  }, [activeSession?.id, activeSession?.documents]);
+
   // Active documents in research scope for this session
-  const [sessionScopeDocs, setSessionScopeDocs] = useState(() => {
-    const relevant = availableDocs.filter((d) => {
-      if (!activeSession?.companyIds || activeSession.companyIds.length === 0) return true;
-      return activeSession.companyIds.includes(d.ticker);
-    });
-    return relevant.length > 0 ? relevant : availableDocs.slice(0, 4);
-  });
+  const sessionScopeDocs = useMemo(() => {
+    if (activeSessionDocIds.size > 0) {
+      const attached = availableDocs.filter((d) => activeSessionDocIds.has(d.id));
+      if (attached.length > 0) return attached;
+    }
+    if (activeSession?.companyIds?.length > 0) {
+      const relevant = availableDocs.filter((d) => activeSession.companyIds.includes(d.ticker));
+      if (relevant.length > 0) return relevant;
+    }
+    return availableDocs.slice(0, 4);
+  }, [availableDocs, activeSessionDocIds, activeSession?.id, activeSession?.companyIds]);
 
   // Selected document IDs in active research scope
   const [selectedDocIds, setSelectedDocIds] = useState(() =>
@@ -154,38 +160,31 @@ export default function ConversationalResearch({
   const [panelTab, setPanelTab] = useState("sources");
 
   // Chat message stream state
-  const [messages, setMessages] = useState(() => getStoredChatHistory(sessionId));
+  const [messages, setMessages] = useState([]);
   const [inputValue, setInputValue] = useState("");
   const [isTyping, setIsTyping] = useState(false);
   const [typingStage, setTypingStage] = useState("");
   const [errorState, setErrorState] = useState(null);
 
-  // Track previous session ID to cleanly handle session switching
-  const prevSessionIdRef = useRef(sessionId);
+  // Track active session ID to ignore stale async responses
+  const activeSessionRef = useRef(sessionId);
+  activeSessionRef.current = sessionId;
 
-  // Update scope documents and selected documents when session or availableDocs change
+  // Keep selected documents synced with session scope
   useEffect(() => {
-    const relevant = availableDocs.filter((d) => {
-      if (!activeSession?.companyIds || activeSession.companyIds.length === 0) return true;
-      return activeSession.companyIds.includes(d.ticker);
-    });
-    const updatedScope = relevant.length > 0 ? relevant : availableDocs.slice(0, 4);
-    setSessionScopeDocs(updatedScope);
-    setSelectedDocIds(updatedScope.map((d) => d.id));
-  }, [activeSession?.id, availableDocs]);
+    setSelectedDocIds(sessionScopeDocs.map((d) => d.id));
+  }, [sessionScopeDocs]);
 
-  // Load persisted research-session context from the backend. Falls back to
-  // the local cache only when the API is unreachable; never fabricates turns.
+  // Load persisted research-session context from the backend.
   useEffect(() => {
     let cancelled = false;
-    prevSessionIdRef.current = sessionId;
     setErrorState(null);
     setIsTyping(false);
     setTypingStage("");
 
     const backendSessionId = activeSession?.id;
     if (!backendSessionId) {
-      setMessages(getStoredChatHistory(sessionId));
+      setMessages([]);
       return undefined;
     }
 
@@ -199,7 +198,7 @@ export default function ConversationalResearch({
         setActiveCitation(initialCite || null);
       } catch (err) {
         if (cancelled) return;
-        setMessages(getStoredChatHistory(sessionId));
+        setMessages([]);
         if (err?.status && err.status !== 404) {
           setErrorState({
             title: "Research History Unavailable",
@@ -213,13 +212,6 @@ export default function ConversationalResearch({
       cancelled = true;
     };
   }, [sessionId, activeSession?.id]);
-
-  // Save messages to localStorage for current session
-  useEffect(() => {
-    if (prevSessionIdRef.current === sessionId) {
-      saveStoredChatHistory(sessionId, messages);
-    }
-  }, [sessionId, messages]);
 
   // Citation modal & inspector state
   const [activeCitation, setActiveCitation] = useState(() => {
@@ -284,14 +276,21 @@ export default function ConversationalResearch({
     // 2. Grounded multi-step research request to the Research Agent
     setTypingStage("Decomposing question & retrieving source passages...");
 
+    const targetSessionKey = sessionId;
+    const allSelectedInSession =
+      Boolean(activeSession?.id) &&
+      activeSessionDocIds.size > 0 &&
+      selectedDocIds.every((id) => activeSessionDocIds.has(id));
+    const requestSessionId = allSelectedInSession ? activeSession.id : null;
     (async () => {
       try {
-        const response = await api.askResearch(activeSession?.id || null, {
+        const response = await api.askResearch(requestSessionId, {
           question: queryText,
           document_ids: selectedDocIds,
           top_k: 6
         });
 
+        if (activeSessionRef.current !== targetSessionKey) return;
         const assistantMsg = mapAssistantAnswer(response);
         setMessages((prev) => [...prev, assistantMsg]);
         setIsTyping(false);
@@ -301,6 +300,7 @@ export default function ConversationalResearch({
           setActiveCitation(assistantMsg.citations[0]);
         }
       } catch (err) {
+        if (activeSessionRef.current !== targetSessionKey) return;
         setIsTyping(false);
         setTypingStage("");
         setErrorState({
@@ -350,7 +350,6 @@ export default function ConversationalResearch({
   async function handleClearChat() {
     if (!window.confirm("Clear conversation history for this research session?")) return;
     setMessages([]);
-    clearStoredChatHistory(sessionId);
     setErrorState(null);
     setActiveCitation(null);
     if (activeSession?.id) {
@@ -366,9 +365,10 @@ export default function ConversationalResearch({
   }
 
   // Collect all citations across current thread for quick reference
-  const allCitations = messages
-    .filter((m) => m.citations && Array.isArray(m.citations))
-    .flatMap((m) => m.citations);
+  const allCitations = useMemo(
+    () => messages.filter((m) => Array.isArray(m.citations)).flatMap((m) => m.citations),
+    [messages]
+  );
 
   return (
     <div className="fin-research-page animate-fadeIn">

@@ -11,8 +11,6 @@ os.environ.setdefault("HF_HUB_OFFLINE", "1")
 os.environ.setdefault("TRANSFORMERS_OFFLINE", "1")
 
 from app.agents.document_agent import DocumentAgentService
-from app.infrastructure.database import get_database_repository
-from app.infrastructure.vector_store import get_vector_store
 
 
 def main():

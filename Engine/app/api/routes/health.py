@@ -38,16 +38,9 @@ def _internal_health_check():
     processing_jobs = 0
     db_healthy = False
     try:
-        if hasattr(repo, "get_queue_stats"):
-            stats = repo.get_queue_stats()
-            queued_jobs = stats.get("queued_jobs", 0)
-            processing_jobs = stats.get("processing_jobs", 0)
-        elif hasattr(repo, "_get_connection"):
-            with repo._get_connection() as conn:
-                q_row = conn.execute("SELECT COUNT(*) as c FROM ai_processing_jobs WHERE status = 'QUEUED'").fetchone()
-                p_row = conn.execute("SELECT COUNT(*) as c FROM ai_processing_jobs WHERE status = 'PROCESSING'").fetchone()
-                queued_jobs = q_row["c"] if q_row else 0
-                processing_jobs = p_row["c"] if p_row else 0
+        stats = repo.get_queue_stats()
+        queued_jobs = stats.get("queued_jobs", 0)
+        processing_jobs = stats.get("processing_jobs", 0)
         db_healthy = repo.is_healthy() if hasattr(repo, "is_healthy") else True
     except Exception:
         db_healthy = False

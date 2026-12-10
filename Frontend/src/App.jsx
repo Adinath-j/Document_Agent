@@ -1,6 +1,5 @@
 import React, { useState, useEffect } from "react";
 import toast, { Toaster } from "react-hot-toast";
-import { CheckCircle2, AlertTriangle, RefreshCw, Server, Zap } from "lucide-react";
 import Sidebar from "./components/Sidebar";
 import Header from "./components/Header";
 import Dashboard from "./pages/Dashboard";
@@ -14,10 +13,7 @@ import ReportView from "./pages/ReportView";
 import OrchestrationView from "./pages/OrchestrationView";
 import UploadDocumentModal from "./components/UploadDocumentModal";
 import CreateSessionModal from "./components/CreateSessionModal";
-import { INITIAL_SESSIONS } from "./data/seedData";
-import { INITIAL_DOCUMENTS, getStoredDocuments } from "./data/documentData";
-import api from "./services/api";
-import "./index.css";
+import api, { formatFileSize } from "./services/api";
 import { useAuth } from "./context/AuthContext";
 import Login from "./pages/Login";
 
@@ -28,21 +24,20 @@ function normalizePageName(page) {
   if (p.includes("session") || p.includes("workspace") || p.includes("directory")) return "Sessions";
   if (p.includes("doc") || p.includes("upload") || p.includes("knowledge")) return "Documents";
   if (p.includes("research") || p.includes("query") || p.includes("chat")) return "Research";
-  if (p.includes("analysis") || p.includes("extract") || p.includes("flag") || p.includes("compare")) return "Analysis";
+  if (p.includes("analysis") || p.includes("extract") || p.includes("evidence") || p.includes("citation") || p.includes("metric") || p.includes("flag") || p.includes("compare")) return "Analysis";
   if (p.includes("report")) return "Reports";
   if (p.includes("setting") || p.includes("orchestrat") || p.includes("agent") || p.includes("system")) return "Settings";
   return "Dashboard";
 }
 
-function formatBytes(bytes) {
-  if (!bytes || typeof bytes !== "number") return null;
-  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-  if (bytes >= 1024) return `${Math.round(bytes / 1024)} KB`;
-  return `${bytes} B`;
-}
-
 function mapBackendSession(s, docsList = []) {
-  const byId = new Map((docsList || []).map((d) => [d.document_id, d]));
+  const byId = new Map();
+  for (const d of docsList || []) {
+    const docKey = d?.id || d?.documentId || d?.document_id;
+    if (docKey) {
+      byId.set(docKey, d);
+    }
+  }
   return {
     id: s.session_id,
     title: s.title,
@@ -61,16 +56,18 @@ function mapBackendSession(s, docsList = []) {
       if (!doc) {
         return { id, name: id };
       }
+      const processingStatus = doc.processing_status || doc.processingStatus || null;
+      const indexed = Boolean(doc.indexed || doc.status === "Ready" || doc.status === "Indexed");
       return {
         id,
-        name: doc.filename || id,
-        pages: doc.total_pages,
-        chunks: doc.chunk_count,
-        indexed: Boolean(doc.indexed),
-        processing_status: doc.processing_status,
-        status: doc.indexed ? "Indexed" : doc.processing_status || "Queued",
-        size: formatBytes(doc.metadata?.file_size_bytes),
-        company: doc.metadata?.company_name || ""
+        name: doc.name || doc.filename || id,
+        pages: doc.pages ?? doc.total_pages ?? null,
+        chunks: doc.chunks ?? doc.chunksCount ?? doc.chunk_count ?? null,
+        indexed,
+        processing_status: processingStatus,
+        status: indexed ? "Indexed" : (doc.status || processingStatus || "Queued"),
+        size: doc.fileSize || doc.size || formatFileSize(doc.metadata?.file_size_bytes),
+        company: doc.metadata?.company_name || doc.company || ""
       };
     })
   };
@@ -105,11 +102,13 @@ function AuthenticatedApp({ user }) {
 
   async function refreshDocuments() {
     try {
-      const liveDocs = await api.listDocuments();
+      const [liveDocs, workspace] = await Promise.all([
+        api.listDocuments(),
+        api.getDefaultWorkspace()
+      ]);
 
       saveDocuments(liveDocs);
-
-      const workspace = await api.getDefaultWorkspace();
+      setWorkspaceId(workspace.workspace_id);
 
       const liveSessions = await api.listWorkspaceSessions(
         workspace.workspace_id
@@ -229,37 +228,7 @@ function saveSessions(updatedSessions) {
             });
           }
         }
-        // Load actual live documents from backend (authoritative backend data overrides local cache)
-        const liveDocs = await refreshDocuments();
-
-        // Load actual live sessions from backend
-        try {
-          const workspace = await api.getDefaultWorkspace();
-
-          setWorkspaceId(workspace.workspace_id);
-
-          const liveSessions = await api.listWorkspaceSessions(
-            workspace.workspace_id
-          );
-
-          const mapped = liveSessions.map((s) => mapBackendSession(s, liveDocs));
-
-          saveSessions(mapped);
-
-          setActiveSession((previous) =>
-            mapped.find((s) => s.id === previous?.id)
-            || mapped[0]
-            || null
-          );
-
-        } catch (e) {
-          setWorkspaceId(null);
-          saveSessions([]);
-          setActiveSession(null);
-
-          console.error("Could not load research sessions:", e);
-          toast.error("Unable to load your research sessions");
-        }
+        await refreshDocuments();
       } else {
         setBackendStatus("offline");
         if (!silent) {
@@ -344,14 +313,17 @@ function saveSessions(updatedSessions) {
       targetPage = "Analysis";
       setActivePage("Analysis");
       setAnalysisTab("ingestion");
-    } else if (target === "extraction" || target === "extraction_agent" || target === "Financial Extraction Agent") {
+    } else if (
+      target === "extraction" ||
+      target === "extraction_agent" ||
+      target === "Financial Extraction Agent" ||
+      target === "evidence" ||
+      target === "evidence_validation" ||
+      target === "Evidence Validation"
+    ) {
       targetPage = "Analysis";
       setActivePage("Analysis");
       setAnalysisTab("extraction");
-    } else if (target === "evidence" || target === "evidence_validation" || target === "Evidence Validation") {
-      targetPage = "Analysis";
-      setActivePage("Analysis");
-      setAnalysisTab("evidence");
     } else if (target === "redflags" || target === "red_flag_agent" || target === "Red Flag Analysis Agent") {
       targetPage = "Analysis";
       setActivePage("Analysis");
@@ -361,8 +333,9 @@ function saveSessions(updatedSessions) {
       setActivePage("Analysis");
       setAnalysisTab("overview");
     } else if (target === "comparison_agent" || target === "Comparison Agent") {
-      targetPage = "Research";
-      setActivePage("Research");
+      targetPage = "Analysis";
+      setActivePage("Analysis");
+      setAnalysisTab("comparison");
     } else if (target === "research_agent" || target === "Research Agent") {
       targetPage = "Research";
       setActivePage("Research");
@@ -412,12 +385,15 @@ function saveSessions(updatedSessions) {
   // Session CRUD Handlers
   async function handleCreateSession(newSession) {
     try {
-      const workspace = await api.getDefaultWorkspace();
-
-      setWorkspaceId(workspace.workspace_id);
+      let targetWorkspaceId = workspaceId;
+      if (!targetWorkspaceId) {
+        const workspace = await api.getDefaultWorkspace();
+        targetWorkspaceId = workspace.workspace_id;
+        setWorkspaceId(targetWorkspaceId);
+      }
 
       const created = await api.createSession(
-        workspace.workspace_id,
+        targetWorkspaceId,
         {
           title: newSession.title,
           metadata: {
@@ -460,14 +436,6 @@ function saveSessions(updatedSessions) {
     }
   }
 
-  // function handleUpdateSession(updatedSession) {
-  //   const updated = sessions.map((s) => (s.id === updatedSession.id ? updatedSession : s));
-  //   saveSessions(updated);
-  //   if (activeSession?.id === updatedSession.id) {
-  //     setActiveSession(updatedSession);
-  //   }
-  // }
-
   async function handleDuplicateSession(sessionOrId) {
     const targetId = typeof sessionOrId === "string" ? sessionOrId : sessionOrId?.id;
     if (isSessionMutating || !targetId) return;
@@ -479,7 +447,7 @@ function saveSessions(updatedSessions) {
 
       const duplicated = mapBackendSession(result, documents);
 
-      saveSessions([duplicated, ...sessions]);
+      setSessions((prev) => [duplicated, ...prev]);
 
       setActiveSession(duplicated);
       setSessionSubView("details");
@@ -492,16 +460,6 @@ function saveSessions(updatedSessions) {
       setIsSessionMutating(false);
     }
   }
-
-  // function handleDeleteSession(sessionId) {
-  //   const updated = sessions.filter((s) => s.id !== sessionId);
-  //   saveSessions(updated);
-  //   if (activeSession?.id === sessionId) {
-  //     setActiveSession(updated[0] || null);
-  //   }
-  //   setSessionSubView("directory");
-  //   toast.success("Research session removed.");
-  // }
 
   async function handleUpdateSession(sessionOrId, patch) {
     const targetId = typeof sessionOrId === "string" ? sessionOrId : sessionOrId?.id;
@@ -535,11 +493,7 @@ function saveSessions(updatedSessions) {
         ...mapBackendSession(result, documents)
       };
 
-      const updated = sessions.map(
-        s => s.id === mapped.id ? mapped : s
-      );
-
-      saveSessions(updated);
+      setSessions((prev) => prev.map((s) => (s.id === mapped.id ? mapped : s)));
 
       if (activeSession?.id === mapped.id) {
         setActiveSession(mapped);
@@ -562,21 +516,17 @@ function saveSessions(updatedSessions) {
     try {
       await api.deleteSession(sessionId);
 
-      const updated = sessions.filter(
-        s => s.id !== sessionId
-      );
-
-      saveSessions(updated);
-
-      if (activeSession?.id === sessionId) {
-        setActiveSession(updated[0] || null);
-      }
+      setSessions((prev) => {
+        const updated = prev.filter((s) => s.id !== sessionId);
+        if (activeSession?.id === sessionId) {
+          setActiveSession(updated[0] || null);
+        }
+        return updated;
+      });
 
       setSessionSubView("directory");
 
       toast.success("Research session deleted.");
-
-      await refreshDocuments();
 
     } catch (err) {
       toast.error(`Session deletion failed: ${err.message}`);
@@ -718,6 +668,7 @@ function saveSessions(updatedSessions) {
               setPage={navigateTo}
               initialMode="interactive"
               activeTabOverride={analysisTab}
+              onTabChange={setAnalysisTab}
               onUpdateSession={handleUpdateSession}
               onDuplicateSession={handleDuplicateSession}
               onDeleteSession={handleDeleteSession}
@@ -751,6 +702,8 @@ function saveSessions(updatedSessions) {
         open={uploadModalOpen}
         onClose={() => setUploadModalOpen(false)}
         onUploadSuccess={refreshDocuments}
+        sessions={sessions}
+        activeSession={activeSession}
       />
 
       {/* Lightweight Create Session Modal */}

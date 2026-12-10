@@ -1,35 +1,24 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useMemo, useCallback } from "react";
 import toast from "react-hot-toast";
 import {
   FileText,
   Layers,
   AlertTriangle,
   GitCompare,
-  Bot,
-  Printer,
   Search,
   Upload,
   CheckCircle2,
-  ChevronRight,
-  TrendingUp,
-  ArrowUpRight,
-  ArrowDownRight,
-  Clock,
   Database,
   ExternalLink,
   ShieldAlert,
-  Send,
+  ShieldCheck,
   Sparkles,
-  HelpCircle,
-  FileSpreadsheet,
-  Building2,
-  Copy,
-  ChevronDown,
-  Filter,
   RefreshCw,
   ArrowLeft,
   FolderOpen,
-  Play
+  Play,
+  ChevronDown,
+  ChevronUp
 } from "lucide-react";
 import AgentPipelineTracker from "../components/AgentPipelineTracker";
 import CitationModal from "../components/CitationModal";
@@ -37,6 +26,38 @@ import WorkspaceDirectory from "./WorkspaceDirectory";
 import SessionDetails from "./SessionDetails";
 import ComparisonPanel from "../components/comparison/ComparisonPanel";
 import api from "../services/api";
+
+function getMetricProvenance(metric) {
+  if (!metric) return { status: "unverified", hasCitation: false };
+  if (metric.is_calculated) {
+    return {
+      status: "calculated",
+      hasCitation: Boolean(metric.citation?.page_number && metric.citation?.exact_quote?.trim())
+    };
+  }
+  const hasPage = Number.isFinite(Number(metric.citation?.page_number)) && Number(metric.citation?.page_number) > 0;
+  const hasQuote = Boolean(metric.citation?.exact_quote && metric.citation.exact_quote.trim().length > 0);
+  return {
+    status: hasPage && hasQuote ? "verified" : "unverified",
+    hasCitation: hasPage && hasQuote
+  };
+}
+
+function formatMetricDisplay(metric, fallback = "N/A") {
+  if (!metric) return fallback;
+  const num = Number(metric.numeric_value);
+  if (!Number.isFinite(num)) return metric.numeric_value || fallback;
+  const key = (metric.metric_name || "").toUpperCase();
+  if (metric.currency === "PERCENT" || metric.unit === "PERCENT" || key.includes("MARGIN") || key === "RETURN_ON_EQUITY") {
+    return `${num.toFixed(1)}%`;
+  }
+  if (metric.currency === "RATIO" || metric.unit === "RATIO" || key.includes("RATIO") || key === "DEBT_TO_EQUITY") {
+    return `${num.toFixed(2)}x`;
+  }
+  const unit = metric.unit && metric.unit !== "RATIO" && metric.unit !== "PERCENT" ? ` ${metric.unit}` : "";
+  const curr = metric.currency && metric.currency !== "PERCENT" && metric.currency !== "RATIO" ? `${metric.currency} ` : "";
+  return `${curr}${num.toLocaleString()}${unit}`;
+}
 
 export default function ResearchWorkspace({
   documents = [],
@@ -49,13 +70,25 @@ export default function ResearchWorkspace({
   onDeleteSession,
   onOpenCreateModal,
   activeTabOverride = null,
+  onTabChange = null,
   initialMode = "directory"
 }) {
+  const normalizeTab = (t) => (t === "evidence" ? "extraction" : t || "extraction");
   const [workspaceMode, setWorkspaceMode] = useState(initialMode); // "directory" | "details" | "interactive"
-  const [activeTab, setActiveTab] = useState(activeTabOverride || "extraction");
+  const [activeTab, setActiveTabState] = useState(() => normalizeTab(activeTabOverride));
   const [activeCitation, setActiveCitation] = useState(null);
   const [isPipelineRunning, setIsPipelineRunning] = useState(false);
   const [pipelineProgressMsg, setPipelineProgressMsg] = useState("");
+  const [expandedMetricKey, setExpandedMetricKey] = useState(null);
+  const [evidenceStatusFilter, setEvidenceStatusFilter] = useState("all"); // "all" | "verified" | "calculated" | "unverified"
+
+  function setActiveTab(nextTab) {
+    const normalized = normalizeTab(nextTab);
+    setActiveTabState(normalized);
+    if (onTabChange) {
+      onTabChange(normalized);
+    }
+  }
 
   // Document selection state
   const [availableDocs, setAvailableDocs] = useState(documents);
@@ -88,104 +121,83 @@ export default function ResearchWorkspace({
 
   useEffect(() => {
     if (activeTabOverride) {
-      setActiveTab(activeTabOverride);
+      setActiveTabState(normalizeTab(activeTabOverride));
     }
   }, [activeTabOverride]);
 
-  // Keep available documents synced
+  // Keep available documents synced without redundant fetches when parent owns documents
   useEffect(() => {
     if (Array.isArray(documents) && documents.length > 0) {
       setAvailableDocs(documents);
-      if (!selectedDocId) {
-        setSelectedDocId(documents[0].id);
-      }
-    } else {
-      // Fetch live documents if not yet available in props
-      api.listDocuments().then((res) => {
-        if (Array.isArray(res) && res.length > 0) {
-          setAvailableDocs(res);
-          if (!selectedDocId) {
-            setSelectedDocId(res[0].id);
-          }
-        }
-      }).catch(() => {});
+      setSelectedDocId((prev) => {
+        if (prev && documents.some((d) => d.id === prev)) return prev;
+        const firstSessionDoc = session?.documents?.[0]?.id || session?.documents?.[0];
+        return firstSessionDoc || documents[0].id;
+      });
+      return;
     }
-  }, [documents]);
 
-  const selectedDoc = availableDocs.find((d) => d.id === selectedDocId) || availableDocs[0] || null;
+    let cancelled = false;
+    api.listDocuments().then((res) => {
+      if (cancelled || !Array.isArray(res)) return;
+      if (res.length === 0) {
+        setAvailableDocs([]);
+        setSelectedDocId("");
+        return;
+      }
+      setAvailableDocs(res);
+      setSelectedDocId((prev) => (prev && res.some((d) => d.id === prev) ? prev : res[0].id));
+    }).catch(() => {});
 
-  // Load live analysis results whenever selected document changes (guaranteeing zero stale cross-document leakage)
-  useEffect(() => {
-    let isCurrent = true;
+    return () => {
+      cancelled = true;
+    };
+  }, [documents, session?.id]);
 
-    if (!selectedDocId) {
+  const selectedDoc = useMemo(
+    () => availableDocs.find((d) => d.id === selectedDocId) || availableDocs[0] || null,
+    [availableDocs, selectedDocId]
+  );
+
+  const loadDocumentAnalysis = useCallback(async (docId, signal) => {
+    if (!docId) {
       setExtractedData(null);
       setRedFlags([]);
       setAnalysisError(null);
       setIsLoadingAnalysis(false);
       return;
     }
-
-    // Immediately reset previous document's results to prevent displaying stale cross-document data
     setExtractedData(null);
     setRedFlags([]);
     setAnalysisError(null);
+    setExpandedMetricKey(null);
     setIsLoadingAnalysis(true);
-
-    Promise.allSettled([
-      api.getExtractedFinancials(selectedDocId),
-      api.getDocumentRedFlags(selectedDocId)
-    ]).then(([extResult, rfResult]) => {
-      if (!isCurrent) return; // Discard stale response if user switched documents while loading
-
-      if (extResult.status === "fulfilled") {
-        setExtractedData(extResult.value);
-      } else {
-        setExtractedData(null);
-      }
-
-      if (rfResult.status === "fulfilled") {
-        setRedFlags(rfResult.value?.findings || []);
-      } else {
-        setRedFlags([]);
-      }
-    }).catch((err) => {
-      if (!isCurrent) return;
-      setAnalysisError(err.message || "Failed to load document analysis");
-    }).finally(() => {
-      if (isCurrent) {
-        setIsLoadingAnalysis(false);
-      }
-    });
-
-    return () => {
-      isCurrent = false;
-    };
-  }, [selectedDocId]);
-
-  async function loadDocumentAnalysis(docId) {
-    if (!docId) return;
-    setIsLoadingAnalysis(true);
-    setAnalysisError(null);
     try {
       const [extRes, rfRes] = await Promise.allSettled([
         api.getExtractedFinancials(docId),
         api.getDocumentRedFlags(docId)
       ]);
-      if (selectedDocId === docId) {
-        setExtractedData(extRes.status === "fulfilled" ? extRes.value : null);
-        setRedFlags(rfRes.status === "fulfilled" ? (rfRes.value?.findings || []) : []);
-      }
+      if (signal?.aborted) return;
+      setExtractedData(extRes.status === "fulfilled" ? extRes.value : null);
+      setRedFlags(rfRes.status === "fulfilled" ? (rfRes.value?.findings || []) : []);
     } catch (err) {
-      if (selectedDocId === docId) {
+      if (!signal?.aborted) {
         setAnalysisError(err.message || "Failed to load document analysis");
       }
     } finally {
-      if (selectedDocId === docId) {
+      if (!signal?.aborted) {
         setIsLoadingAnalysis(false);
       }
     }
-  }
+  }, []);
+
+  // Load live analysis results whenever selected document changes
+  const activeDocId = selectedDoc?.id || null;
+  useEffect(() => {
+    const controller = new AbortController();
+    loadDocumentAnalysis(activeDocId, controller.signal);
+    return () => controller.abort();
+  }, [activeDocId, loadDocumentAnalysis]);
 
   // Trigger real multi-agent pipeline
   async function handleTriggerPipeline() {
@@ -265,6 +277,75 @@ export default function ResearchWorkspace({
     }
   }
 
+  // Memoized metrics, provenance counts, and filters (declared unconditionally before early returns)
+  const metricsMap = useMemo(() => extractedData?.metrics || {}, [extractedData]);
+  const getMetric = useCallback(
+    (key) => metricsMap[key] || metricsMap[key.toUpperCase()] || metricsMap[key.toLowerCase()] || null,
+    [metricsMap]
+  );
+  const getMetricVal = useCallback(
+    (key, fallback = "N/A") => formatMetricDisplay(getMetric(key), fallback),
+    [getMetric]
+  );
+  const getMetricCitation = useCallback(
+    (key) => getMetric(key)?.citation || null,
+    [getMetric]
+  );
+
+  const rawMetricsList = useMemo(
+    () =>
+      Object.values(metricsMap).map((m) => ({
+        ...m,
+        _provenance: getMetricProvenance(m)
+      })),
+    [metricsMap]
+  );
+
+  const metricStatusCounts = useMemo(() => {
+    const counts = { all: rawMetricsList.length, verified: 0, calculated: 0, unverified: 0 };
+    for (const m of rawMetricsList) {
+      counts[m._provenance.status] = (counts[m._provenance.status] || 0) + 1;
+    }
+    return counts;
+  }, [rawMetricsList]);
+
+  const filteredMetrics = useMemo(
+    () =>
+      rawMetricsList.filter((m) => {
+        if (evidenceStatusFilter !== "all" && m._provenance.status !== evidenceStatusFilter) {
+          return false;
+        }
+        if (metricCategory === "profitability") {
+          return (
+            m.statement_type === "INCOME_STATEMENT" ||
+            m.metric_name?.includes("MARGIN") ||
+            m.metric_name?.includes("PROFIT")
+          );
+        }
+        if (metricCategory === "solvency") {
+          return (
+            m.statement_type === "BALANCE_SHEET" ||
+            m.metric_name?.includes("DEBT") ||
+            m.metric_name?.includes("RATIO")
+          );
+        }
+        if (metricCategory === "cashflow") {
+          return m.statement_type === "CASH_FLOW" || m.metric_name?.includes("CASH_FLOW");
+        }
+        return true;
+      }),
+    [rawMetricsList, metricCategory, evidenceStatusFilter]
+  );
+
+  const filteredRedFlags = useMemo(
+    () => redFlags.filter((rf) => redFlagSeverity === "all" || rf.severity === redFlagSeverity),
+    [redFlags, redFlagSeverity]
+  );
+
+  useEffect(() => {
+    setExpandedMetricKey(null);
+  }, [selectedDocId]);
+
   // If directory mode (or if session is null)
   if (workspaceMode === "directory" || !session) {
     return (
@@ -305,38 +386,6 @@ export default function ResearchWorkspace({
       />
     );
   }
-
-  // Helper to extract metric values safely
-  const metricsMap = extractedData?.metrics || {};
-  function getMetricVal(key, fallback = "N/A") {
-    const m = metricsMap[key] || metricsMap[key.toUpperCase()] || metricsMap[key.toLowerCase()];
-    if (!m) return fallback;
-    const num = parseFloat(m.numeric_value);
-    if (isNaN(num)) return m.numeric_value || fallback;
-    const unit = m.unit ? ` ${m.unit}` : "";
-    const curr = m.currency && m.currency !== "PERCENT" && m.currency !== "RATIO" ? `${m.currency} ` : "";
-    if (m.currency === "PERCENT" || key.includes("MARGIN") || key.includes("RATIO")) {
-      return `${num.toFixed(1)}%`;
-    }
-    return `${curr}${num.toLocaleString()}${unit}`;
-  }
-
-  function getMetricCitation(key) {
-    const m = metricsMap[key] || metricsMap[key.toUpperCase()] || metricsMap[key.toLowerCase()];
-    return m?.citation || null;
-  }
-
-  const rawMetricsList = Object.values(metricsMap);
-  const filteredMetrics = rawMetricsList.filter((m) => {
-    if (metricCategory === "all") return true;
-    if (metricCategory === "profitability") {
-      return m.statement_type === "INCOME_STATEMENT" || m.metric_name.includes("MARGIN") || m.metric_name.includes("PROFIT");
-    }
-    if (metricCategory === "solvency") {
-      return m.statement_type === "BALANCE_SHEET" || m.metric_name.includes("DEBT") || m.metric_name.includes("RATIO");
-    }
-    return true;
-  });
 
   return (
     <section className="page research-workspace-page animate-fadeIn">
@@ -465,7 +514,7 @@ export default function ResearchWorkspace({
             onClick={() => setActiveTab("extraction")}
           >
             <Layers size={14} />
-            <span>Extracted Financials &amp; Citations</span>
+            <span>Metrics &amp; Evidence</span>
             {rawMetricsList.length > 0 && (
               <span className="fin-badge fin-badge-xs fin-badge-teal ml-1 font-mono">
                 {rawMetricsList.length}
@@ -513,20 +562,20 @@ export default function ResearchWorkspace({
         </div>
       </div>
 
-      {/* TAB CONTENT 1: FINANCIAL EXTRACTION AGENT (MILESTONE 2) */}
+      {/* TAB CONTENT 1: UNIFIED METRICS & EVIDENCE VALIDATION */}
       {(activeTab === "extraction" || activeTab === "evidence") && (
         <div className="tab-content animate-fadeIn">
           {isLoadingAnalysis ? (
             <div className="p-12 text-center text-muted">
               <RefreshCw size={24} className="animate-spin mx-auto mb-3 text-teal" />
-              <p>Retrieving extracted metrics from repository...</p>
+              <p>Retrieving extracted metrics and evidence citations...</p>
             </div>
           ) : !extractedData || rawMetricsList.length === 0 ? (
             <div className="p-8 border border-subtle rounded-xl bg-card text-center space-y-4 my-6">
               <Layers size={36} className="mx-auto text-muted opacity-60" />
-              <h3 className="text-lg font-bold text-main">Milestone 2 Analysis Pending</h3>
+              <h3 className="text-lg font-bold text-main">Financial Extraction &amp; Validation Pending</h3>
               <p className="text-muted text-sm max-w-lg mx-auto">
-                The filing <strong>{selectedDoc?.name || "document"}</strong> has been ingested into the vector database, but the Extraction Agent and Red Flag Agent pipeline has not yet been executed on it.
+                The filing <strong>{selectedDoc?.name || "document"}</strong> has been ingested into the vector database, but the Extraction, Evidence Validation, and Red Flag pipeline has not yet been executed on it.
               </p>
               <button
                 type="button"
@@ -542,135 +591,118 @@ export default function ResearchWorkspace({
             <>
               <div className="section-heading-row">
                 <div>
-                  <span className="eyebrow">AGENT 2: EXTRACTION AGENT</span>
-                  <h2>Key Financial Metrics &amp; Ratios</h2>
+                  <span className="eyebrow">AGENTS 2 &amp; EVIDENCE VALIDATION</span>
+                  <h2>Financial Metrics &amp; Source Evidence</h2>
                   <p className="muted text-sm">
-                    Normalized GAAP figures and Python Decimal calculated ratios grounded in {selectedDoc?.name || "the filing"}.
+                    Normalized figures, Python Decimal ratios, and verified page/quote provenance grounded in {selectedDoc?.name || "the filing"}.
                   </p>
                 </div>
-                <div className="flex-row gap-2">
-                  <button
-                    className={`filter-btn ${metricCategory === "all" ? "active" : ""}`}
-                    onClick={() => setMetricCategory("all")}
-                  >
-                    All Metrics ({rawMetricsList.length})
-                  </button>
-                  <button
-                    className={`filter-btn ${metricCategory === "profitability" ? "active" : ""}`}
-                    onClick={() => setMetricCategory("profitability")}
-                  >
-                    Profitability &amp; Margin
-                  </button>
-                  <button
-                    className={`filter-btn ${metricCategory === "solvency" ? "active" : ""}`}
-                    onClick={() => setMetricCategory("solvency")}
-                  >
-                    Solvency &amp; Liquidity
-                  </button>
+                <div className="flex flex-col items-end gap-2">
+                  <div className="flex-row gap-2 flex-wrap">
+                    <button
+                      className={`filter-btn ${metricCategory === "all" ? "active" : ""}`}
+                      onClick={() => setMetricCategory("all")}
+                    >
+                      All Statements ({rawMetricsList.length})
+                    </button>
+                    <button
+                      className={`filter-btn ${metricCategory === "profitability" ? "active" : ""}`}
+                      onClick={() => setMetricCategory("profitability")}
+                    >
+                      Profitability
+                    </button>
+                    <button
+                      className={`filter-btn ${metricCategory === "solvency" ? "active" : ""}`}
+                      onClick={() => setMetricCategory("solvency")}
+                    >
+                      Solvency &amp; Balance Sheet
+                    </button>
+                    <button
+                      className={`filter-btn ${metricCategory === "cashflow" ? "active" : ""}`}
+                      onClick={() => setMetricCategory("cashflow")}
+                    >
+                      Cash Flow
+                    </button>
+                  </div>
+                  <div className="flex-row gap-2 flex-wrap">
+                    <button
+                      className={`filter-btn ${evidenceStatusFilter === "all" ? "active" : ""}`}
+                      onClick={() => setEvidenceStatusFilter("all")}
+                    >
+                      All Statuses ({metricStatusCounts.all})
+                    </button>
+                    <button
+                      className={`filter-btn ${evidenceStatusFilter === "verified" ? "active" : ""}`}
+                      onClick={() => setEvidenceStatusFilter("verified")}
+                    >
+                      Verified ({metricStatusCounts.verified})
+                    </button>
+                    <button
+                      className={`filter-btn ${evidenceStatusFilter === "calculated" ? "active" : ""}`}
+                      onClick={() => setEvidenceStatusFilter("calculated")}
+                    >
+                      Calculated ({metricStatusCounts.calculated})
+                    </button>
+                    {metricStatusCounts.unverified > 0 && (
+                      <button
+                        className={`filter-btn ${evidenceStatusFilter === "unverified" ? "active" : ""}`}
+                        onClick={() => setEvidenceStatusFilter("unverified")}
+                      >
+                        Unverified ({metricStatusCounts.unverified})
+                      </button>
+                    )}
+                  </div>
                 </div>
               </div>
 
               {/* Dynamic KPI Cards */}
               <div className="metrics-kpi-grid mt-4">
-                <div className="kpi-card luxury-card">
-                  <div className="flex-row justify-between items-start">
-                    <span className="kpi-label">Revenue from Operations</span>
-                    <span className="badge badge-success text-xs font-mono">Reported</span>
-                  </div>
-                  <strong className="kpi-value">{getMetricVal("REVENUE")}</strong>
-                  <div className="flex-row justify-between items-center mt-2">
-                    <span className="text-xs text-muted">Income Statement</span>
-                    {getMetricCitation("REVENUE") && (
-                      <small
-                        className="kpi-citation cursor-pointer"
-                        onClick={() =>
-                          setActiveCitation({
-                            docName: selectedDoc?.name,
-                            page: getMetricCitation("REVENUE")?.page_number,
-                            snippet: getMetricCitation("REVENUE")?.exact_quote
-                          })
-                        }
-                      >
-                        [P. {getMetricCitation("REVENUE")?.page_number} Citation]
-                      </small>
-                    )}
-                  </div>
-                </div>
-
-                <div className="kpi-card luxury-card">
-                  <div className="flex-row justify-between items-start">
-                    <span className="kpi-label">Operating Margin (EBIT %)</span>
-                    <span className="badge badge-warning text-xs font-mono">Calculated</span>
-                  </div>
-                  <strong className="kpi-value">{getMetricVal("OPERATING_MARGIN")}</strong>
-                  <div className="flex-row justify-between items-center mt-2">
-                    <span className="text-xs text-muted">Ratio: EBIT / Revenue</span>
-                    {getMetricCitation("OPERATING_MARGIN") && (
-                      <small
-                        className="kpi-citation cursor-pointer"
-                        onClick={() =>
-                          setActiveCitation({
-                            docName: selectedDoc?.name,
-                            page: getMetricCitation("OPERATING_MARGIN")?.page_number,
-                            snippet: getMetricCitation("OPERATING_MARGIN")?.exact_quote
-                          })
-                        }
-                      >
-                        [P. {getMetricCitation("OPERATING_MARGIN")?.page_number} Citation]
-                      </small>
-                    )}
-                  </div>
-                </div>
-
-                <div className="kpi-card luxury-card">
-                  <div className="flex-row justify-between items-start">
-                    <span className="kpi-label">Net Profit / Income</span>
-                    <span className="badge badge-success text-xs font-mono">Reported</span>
-                  </div>
-                  <strong className="kpi-value">{getMetricVal("NET_INCOME")}</strong>
-                  <div className="flex-row justify-between items-center mt-2">
-                    <span className="text-xs text-muted">Bottom-line Earnings</span>
-                    {getMetricCitation("NET_INCOME") && (
-                      <small
-                        className="kpi-citation cursor-pointer"
-                        onClick={() =>
-                          setActiveCitation({
-                            docName: selectedDoc?.name,
-                            page: getMetricCitation("NET_INCOME")?.page_number,
-                            snippet: getMetricCitation("NET_INCOME")?.exact_quote
-                          })
-                        }
-                      >
-                        [P. {getMetricCitation("NET_INCOME")?.page_number} Citation]
-                      </small>
-                    )}
-                  </div>
-                </div>
-
-                <div className="kpi-card luxury-card">
-                  <div className="flex-row justify-between items-start">
-                    <span className="kpi-label">Total Assets</span>
-                    <span className="badge badge-accent text-xs font-mono">Reported</span>
-                  </div>
-                  <strong className="kpi-value">{getMetricVal("TOTAL_ASSETS")}</strong>
-                  <div className="flex-row justify-between items-center mt-2">
-                    <span className="text-xs text-muted">Balance Sheet</span>
-                    {getMetricCitation("TOTAL_ASSETS") && (
-                      <small
-                        className="kpi-citation cursor-pointer"
-                        onClick={() =>
-                          setActiveCitation({
-                            docName: selectedDoc?.name,
-                            page: getMetricCitation("TOTAL_ASSETS")?.page_number,
-                            snippet: getMetricCitation("TOTAL_ASSETS")?.exact_quote
-                          })
-                        }
-                      >
-                        [P. {getMetricCitation("TOTAL_ASSETS")?.page_number} Citation]
-                      </small>
-                    )}
-                  </div>
-                </div>
+                {[
+                  { key: "REVENUE", label: "Revenue from Operations", sub: "Income Statement" },
+                  { key: "OPERATING_MARGIN", label: "Operating Margin (EBIT %)", sub: "Ratio: EBIT / Revenue" },
+                  { key: "NET_INCOME", label: "Net Profit / Income", sub: "Bottom-line Earnings" },
+                  { key: "TOTAL_ASSETS", label: "Total Assets", sub: "Balance Sheet" }
+                ].map((card) => {
+                  const m = getMetric(card.key);
+                  const prov = getMetricProvenance(m);
+                  const cite = getMetricCitation(card.key);
+                  return (
+                    <div key={card.key} className="kpi-card luxury-card">
+                      <div className="flex-row justify-between items-start">
+                        <span className="kpi-label">{card.label}</span>
+                        <span
+                          className={`badge text-xs font-mono ${
+                            prov.status === "calculated"
+                              ? "badge-warning"
+                              : prov.status === "verified"
+                                ? "badge-success"
+                                : "badge-secondary"
+                          }`}
+                        >
+                          {prov.status === "calculated" ? "Calculated" : prov.status === "verified" ? "Verified" : "Pending"}
+                        </span>
+                      </div>
+                      <strong className="kpi-value">{getMetricVal(card.key)}</strong>
+                      <div className="flex-row justify-between items-center mt-2">
+                        <span className="text-xs text-muted">{card.sub}</span>
+                        {cite?.page_number && (
+                          <small
+                            className="kpi-citation cursor-pointer"
+                            onClick={() =>
+                              setActiveCitation({
+                                docName: selectedDoc?.name,
+                                page: cite.page_number,
+                                snippet: cite.exact_quote || ""
+                              })
+                            }
+                          >
+                            [P. {cite.page_number} Citation]
+                          </small>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
               </div>
 
               {/* Balance Sheet & Solvency Profile */}
@@ -705,16 +737,19 @@ export default function ResearchWorkspace({
                 </div>
               </div>
 
-              {/* Detailed Financial Ratios Table */}
+              {/* Unified Metrics & Evidence Matrix Table with Inline Quote Inspection */}
               <div className="ratios-table-card mt-6">
                 <div className="card-header-row">
                   <div>
-                    <h3>Extracted Financial Performance Matrix</h3>
+                    <h3>Metrics &amp; Evidence Verification Matrix</h3>
                     <p className="text-xs muted">
-                      Extracted line items and deterministically calculated ratios with exact page-level provenance.
+                      Click any row to inspect inline source page, exact extracted quote, and calculation formula.
                     </p>
                   </div>
-                  <span className="badge badge-accent">Strict Source Grounding</span>
+                  <span className="badge badge-accent">
+                    <ShieldCheck size={12} className="mr-1 inline" />
+                    {metricStatusCounts.verified + metricStatusCounts.calculated} / {metricStatusCounts.all} Grounded
+                  </span>
                 </div>
 
                 <div className="table-responsive">
@@ -722,54 +757,118 @@ export default function ResearchWorkspace({
                     <thead>
                       <tr>
                         <th>Financial Metric / Canonical Key</th>
-                        <th>Statement / Category</th>
-                        <th>Extracted Value</th>
-                        <th>Type / Method</th>
-                        <th>Source Provenance</th>
-                        <th>Action</th>
+                        <th>Statement</th>
+                        <th>Value &amp; Unit</th>
+                        <th>Validation Status</th>
+                        <th>Source Page</th>
+                        <th>Evidence</th>
                       </tr>
                     </thead>
                     <tbody>
-                      {filteredMetrics.map((m, i) => (
-                        <tr key={i}>
-                          <td>
-                            <strong>{m.source_label || m.metric_name}</strong>
-                            <span className="block text-[11px] text-muted font-mono">{m.metric_name}</span>
-                          </td>
-                          <td>
-                            <span className="text-xs text-muted">{m.statement_type || "FINANCIAL_STATEMENT"}</span>
-                          </td>
-                          <td>
-                            <span className="metric-pill">
-                              {parseFloat(m.numeric_value).toLocaleString()} {m.currency !== "PERCENT" && m.currency !== "RATIO" ? m.currency : ""}
-                            </span>
-                          </td>
-                          <td>
-                            <span className={`status-pill ${m.is_calculated ? "pill-warning" : "pill-success"}`}>
-                              {m.is_calculated ? "Calculated" : "Reported"}
-                            </span>
-                          </td>
-                          <td>
-                            <span className="citation-tag">
-                              {selectedDoc?.name}, p. {m.citation?.page_number || 1}
-                            </span>
-                          </td>
-                          <td>
-                            <button
-                              className="secondary-button btn-xs"
-                              onClick={() =>
-                                setActiveCitation({
-                                  docName: selectedDoc?.name,
-                                  page: m.citation?.page_number || 1,
-                                  snippet: m.citation?.exact_quote || `${m.metric_name}: ${m.numeric_value}`
-                                })
-                              }
-                            >
-                              Inspect Source
-                            </button>
+                      {filteredMetrics.length === 0 ? (
+                        <tr>
+                          <td colSpan={6} className="text-center text-xs text-muted py-6">
+                            No metrics match the selected statement or validation filter.
                           </td>
                         </tr>
-                      ))}
+                      ) : filteredMetrics.map((m, i) => {
+                        const rowKey = m.metric_id || `${m.metric_name}-${i}`;
+                        const isExpanded = expandedMetricKey === rowKey;
+                        const status = m._provenance.status;
+                        const pageNum = m.citation?.page_number || m.page_number || null;
+                        const exactQuote = m.citation?.exact_quote || m.exact_quote || "";
+                        return (
+                          <React.Fragment key={rowKey}>
+                            <tr
+                              className="cursor-pointer"
+                              onClick={() => setExpandedMetricKey(isExpanded ? null : rowKey)}
+                            >
+                              <td>
+                                <strong>{m.source_label || m.metric_name}</strong>
+                                <span className="block text-[11px] text-muted font-mono">{m.metric_name}</span>
+                              </td>
+                              <td>
+                                <span className="text-xs text-muted">{m.statement_type || "FINANCIAL_STATEMENT"}</span>
+                              </td>
+                              <td>
+                                <span className="metric-pill">{formatMetricDisplay(m)}</span>
+                              </td>
+                              <td>
+                                <span
+                                  className={`status-pill ${
+                                    status === "verified"
+                                      ? "pill-success"
+                                      : status === "calculated"
+                                        ? "pill-warning"
+                                        : "pill-danger"
+                                  }`}
+                                >
+                                  {status === "verified"
+                                    ? "Verified"
+                                    : status === "calculated"
+                                      ? "Calculated"
+                                      : "Unverified"}
+                                </span>
+                              </td>
+                              <td>
+                                <span className="citation-tag">
+                                  {pageNum ? `${selectedDoc?.name || "Filing"}, p. ${pageNum}` : "Citation Unavailable"}
+                                </span>
+                              </td>
+                              <td>
+                                <button
+                                  type="button"
+                                  className="secondary-button btn-xs inline-flex items-center gap-1"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setExpandedMetricKey(isExpanded ? null : rowKey);
+                                  }}
+                                >
+                                  <span>{isExpanded ? "Hide Quote" : "Inspect"}</span>
+                                  {isExpanded ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
+                                </button>
+                              </td>
+                            </tr>
+                            {isExpanded && (
+                              <tr>
+                                <td colSpan={6}>
+                                  <div className="evidence-snippet-box my-1">
+                                    <div className="flex items-center justify-between gap-2 mb-1 flex-wrap">
+                                      <span className="text-xs font-semibold text-main">
+                                        Source Evidence {pageNum ? `• Page ${pageNum}` : ""}
+                                        {m.table_index ? ` • Table #${m.table_index}` : ""}
+                                      </span>
+                                      {pageNum && (
+                                        <button
+                                          type="button"
+                                          className="text-button text-xs"
+                                          onClick={() =>
+                                            setActiveCitation({
+                                              docName: selectedDoc?.name,
+                                              page: pageNum,
+                                              snippet: exactQuote || "No quote recorded."
+                                            })
+                                          }
+                                        >
+                                          Open Citation Modal →
+                                        </button>
+                                      )}
+                                    </div>
+                                    {m.formula && (
+                                      <p className="text-xs text-teal font-mono mb-1">
+                                        Formula: {m.formula}
+                                      </p>
+                                    )}
+                                    <blockquote className="evidence-text">
+                                      {exactQuote ? `"${exactQuote}"` : "No verbatim source quote recorded for this metric."}
+                                    </blockquote>
+                                  </div>
+                                </td>
+                              </tr>
+                            )}
+                          </React.Fragment>
+                        );
+                      })}
                     </tbody>
                   </table>
                 </div>
@@ -847,9 +946,7 @@ export default function ResearchWorkspace({
                     </p>
                   </div>
                 ) : (
-                  redFlags
-                    .filter((rf) => redFlagSeverity === "all" || rf.severity === redFlagSeverity)
-                    .map((flag, idx) => (
+                  filteredRedFlags.map((flag, idx) => (
                       <div key={idx} className="redflag-card">
                         <div className="redflag-card-header">
                           <div className="flex-row items-center gap-2">

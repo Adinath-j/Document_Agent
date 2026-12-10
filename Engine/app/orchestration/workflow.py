@@ -6,9 +6,7 @@ Supports both native LangGraph StateGraph (when installed) and a pure Python wor
 
 import logging
 from datetime import datetime, timezone
-from pathlib import Path
 from typing import Any, Dict, List, Optional
-from uuid import uuid4
 
 from app.agents.document_agent import DocumentAgentService
 from app.agents.extraction_agent import ExtractionAgentService
@@ -458,6 +456,7 @@ def red_flag_agent_node(state: FinancialResearchState) -> FinancialResearchState
         if not financials:
             financials = ext_service.extract_document_financials(
                 document_id=state.document_id,
+                user_id=state.user_id,
                 session_id=state.session_id,
             )
 

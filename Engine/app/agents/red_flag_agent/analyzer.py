@@ -4,9 +4,7 @@ Inspects auditor opinions, going-concern warnings, contingent liabilities,
 and management disclosures for material financial warning indicators.
 """
 
-import json
 import logging
-import re
 from typing import Any, Dict, List, Optional
 from uuid import uuid4
 
@@ -53,11 +51,11 @@ class DisclosureAnalyzer:
             # Fallback to first few narrative chunks if no keyword matches
             relevant_chunks = chunks[:5]
 
-        # 2. Select top candidate excerpts
+        # 2. Select top candidate excerpts with enough context to avoid mid-sentence quote truncation
         excerpts_text = ""
-        for rc in relevant_chunks[:8]:
+        for rc in relevant_chunks[:10]:
             page = rc.get("page_number", 1)
-            excerpts_text += f"\n--- [Page {page}] ---\n{rc.get('text', '')[:400]}\n"
+            excerpts_text += f"\n--- [Page {page}] ---\n{rc.get('text', '')[:1000]}\n"
 
         prompt = f"""
 You are a senior forensic financial analyst. Review these financial disclosures and identify any material red flags or risks.

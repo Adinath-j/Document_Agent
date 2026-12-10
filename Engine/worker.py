@@ -41,19 +41,7 @@ def _signal_handler(sig, frame):
 def recover_stale_jobs(repo):
     """Recover jobs that were left in PROCESSING state from a previous unexpected crash."""
     try:
-        if hasattr(repo, "recover_stale_jobs"):
-            repo.recover_stale_jobs()
-        elif hasattr(repo, "_get_connection"):
-            with repo._get_connection() as conn:
-                res = conn.execute(
-                    """
-                    UPDATE ai_processing_jobs
-                    SET status = 'QUEUED', current_stage = 'RECOVERED_FROM_CRASH'
-                    WHERE status = 'PROCESSING'
-                    """
-                )
-                if res.rowcount > 0:
-                    logger.info("Recovered %d orphaned job(s) from previous run back to QUEUED state.", res.rowcount)
+        repo.recover_stale_jobs()
     except Exception as e:
         logger.warning("Could not execute stale job recovery on startup: %s", e)
 

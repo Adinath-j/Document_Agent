@@ -9,6 +9,8 @@
 .env
 .env.*
 !.env.example
+.local_auth_secret
+Engine/.local_auth_secret
 *.pem
 *.key
 *.cert
@@ -59,12 +61,17 @@ venv.bak/
 .ENV/
 
 # ------------------------------------------------------------------------------
-# 4. Local Relational Databases & Storage
+# 4. Local Relational Databases, Backups & Archives
 # ------------------------------------------------------------------------------
 *.db
 *.db-journal
+*.db.backup
+*.db.*.backup
+*.bak
+*.tmp
 *.sqlite
 *.sqlite3
+*.zip
 documents.db
 test_*.db
 Engine/documents.db
@@ -83,15 +90,23 @@ huggingface/
 torch/
 
 # ------------------------------------------------------------------------------
-# 6. Uploaded Financial Documents (Dynamic Runtime Storage)
-# Preserve directory structure with .gitkeep; exclude raw uploaded PDF filings.
+# 6. Uploaded Financial Documents, Slides & Non-Code Docs
+# Preserve directory structure with .gitkeep; exclude runtime uploads, slides,
+# Word documents, handoff notes, and temporary test PDFs.
 # ------------------------------------------------------------------------------
 uploads/*
 Engine/uploads/*
 !uploads/.gitkeep
 !Engine/uploads/.gitkeep
+*.pdf
+tmp_ui_test/
+docs/
+*.ppt
+*.pptx
+*.doc
+*.docx
 
-# Preserve official institutional seed documents
+# Preserve bundled FY25 seed documents used by ingestion & validation tests
 !Engine/seed_documents/
 !seed_documents/
 !Engine/seed_documents/*.pdf
@@ -150,3 +165,8 @@ ehthumbs.db
 Thumbs.db
 [Dd]esktop.ini
 
+# AI Assistant & Workspace Scratch Folders
+.agent/
+.claude/
+.gemini/
+artifacts/

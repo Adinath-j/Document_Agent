@@ -4,20 +4,14 @@ import {
   Edit3,
   Copy,
   Trash2,
-  Building2,
   FileText,
-  Calendar,
-  ShieldCheck,
-  CheckCircle2,
-  Clock,
   ExternalLink,
   Bot,
   Plus,
-  HelpCircle,
-  Sparkles,
   FileCheck2,
   AlertTriangle,
-  ArrowRight
+  ArrowRight,
+  ShieldCheck
 } from "lucide-react";
 import Button from "../components/ui/Button";
 import { Card, CardHeader, CardTitle, CardContent } from "../components/ui/Card";

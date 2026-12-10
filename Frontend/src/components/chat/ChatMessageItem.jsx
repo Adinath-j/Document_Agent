@@ -7,15 +7,96 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
-  Sparkles,
   FileText,
   ExternalLink,
   BookOpen,
   Layers,
   Table as TableIcon,
-  HelpCircle,
   AlertCircle
 } from "lucide-react";
+
+function renderInlineMarkdown(text) {
+  const parts = [];
+  const tokenRegex = /(\*\*[^*]+\*\*|`[^`]+`)/g;
+  let lastIndex = 0;
+  let match;
+  let key = 0;
+
+  while ((match = tokenRegex.exec(text)) !== null) {
+    if (match.index > lastIndex) {
+      parts.push(text.slice(lastIndex, match.index));
+    }
+    const token = match[0];
+    if (token.startsWith("**") && token.endsWith("**")) {
+      parts.push(<strong key={key++}>{token.slice(2, -2)}</strong>);
+    } else if (token.startsWith("`") && token.endsWith("`")) {
+      parts.push(<code key={key++} className="font-mono text-xs px-1 py-0.5 rounded bg-black/20">{token.slice(1, -1)}</code>);
+    }
+    lastIndex = tokenRegex.lastIndex;
+  }
+  if (lastIndex < text.length) {
+    parts.push(text.slice(lastIndex));
+  }
+  return parts.length ? parts : text;
+}
+
+function FormattedAnswerText({ text }) {
+  if (!text) return null;
+  // Normalize inline " ### Heading " or " * **Item**" runs if upstream returned compacted lines
+  const normalized = String(text)
+    .replace(/\s+(#{2,4}\s+)/g, "\n$1")
+    .replace(/\s+(\*\s+\*\*)/g, "\n$1")
+    .trim();
+
+  const lines = normalized.split("\n");
+  const blocks = [];
+  let listItems = [];
+  let key = 0;
+
+  function flushList() {
+    if (listItems.length > 0) {
+      blocks.push(
+        <ul key={key++} className="list-disc pl-5 my-2 space-y-1 text-sm">
+          {listItems.map((item, idx) => (
+            <li key={idx}>{renderInlineMarkdown(item)}</li>
+          ))}
+        </ul>
+      );
+      listItems = [];
+    }
+  }
+
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line) {
+      flushList();
+      continue;
+    }
+    const headingMatch = line.match(/^(#{1,4})\s+(.+)$/);
+    if (headingMatch) {
+      flushList();
+      blocks.push(
+        <h4 key={key++} className="font-semibold text-sm text-main mt-3 mb-1">
+          {renderInlineMarkdown(headingMatch[2])}
+        </h4>
+      );
+      continue;
+    }
+    const bulletMatch = line.match(/^(?:[\*\-•]|\d+\.)\s+(.+)$/);
+    if (bulletMatch) {
+      listItems.push(bulletMatch[1]);
+      continue;
+    }
+    flushList();
+    blocks.push(
+      <p key={key++} className="concise-answer-text mb-1.5">
+        {renderInlineMarkdown(line)}
+      </p>
+    );
+  }
+  flushList();
+  return <div className="concise-answer-markdown">{blocks}</div>;
+}
 
 export default function ChatMessageItem({
   message,
@@ -148,14 +229,14 @@ export default function ChatMessageItem({
             {/* 1. Concise Answer */}
             {message.conciseAnswer && (
               <div className="concise-answer-box">
-                <p className="concise-answer-text">{message.conciseAnswer}</p>
+                <FormattedAnswerText text={message.conciseAnswer} />
               </div>
             )}
 
             {/* If simple content fallback */}
             {message.content && !message.conciseAnswer && (
               <div className="simple-answer-text">
-                <p>{message.content}</p>
+                <FormattedAnswerText text={message.content} />
               </div>
             )}
 

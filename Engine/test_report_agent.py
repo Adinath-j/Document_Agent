@@ -203,6 +203,28 @@ class TestReportAgent(unittest.TestCase):
             "COMPLETE_WITH_LIMITATIONS"
         )
 
+    def test_session_auto_includes_peer_documents(self):
+        from unittest.mock import patch
+        from app.api.routes.reports import GenerateReportRequest, _resolve_report_documents
+
+        req = GenerateReportRequest(
+            document_id="doc-a",
+            comparison_document_ids=[],
+            session_id="sess-1",
+        )
+        session_mock = {
+            "session_id": "sess-1",
+            "user_id": "user-a",
+            "document_ids": ["doc-a", "doc-b"],
+        }
+        doc_a = {"document_id": "doc-a", "workspace_id": "ws-a"}
+        doc_b = {"document_id": "doc-b", "workspace_id": "ws-a"}
+        with patch("app.api.routes.reports.require_owned_documents", side_effect=[[doc_a], [doc_b]]), \
+             patch("app.api.routes.reports.require_owned_session", return_value=session_mock), \
+             patch("app.api.routes.reports.get_database_repository", return_value=self.repo):
+            resolved = _resolve_report_documents(req, "user-a")
+        self.assertEqual(resolved, ["doc-b"])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

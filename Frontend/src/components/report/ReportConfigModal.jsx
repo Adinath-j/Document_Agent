@@ -24,55 +24,57 @@ export default function ReportConfigModal({
     }
   }, [open, activeSession?.id]);
 
+  const [allDocs, setAllDocs] = useState([]);
+
   useEffect(() => {
     if (!open) return;
 
     let cancelled = false;
-
-    setDocuments([]);
-    setPrimaryId("");
-    setComparisonIds([]);
     setLoading(true);
     setError("");
 
-    async function loadDocuments() {
-      try {
-        const docs = await api.listDocuments();
-
-        const session = sessions.find(
-          s => s.id === sessionId
-        );
-
-        const ids = new Set(
-          (session?.documents || []).map(
-            d => typeof d === "string" ? d : d.id
-          )
-        );
-
-        const filtered = docs.filter(d =>
-          d.status === "Ready" &&
-          (!sessionId || ids.has(d.id))
-        );
-
+    api.listDocuments()
+      .then((docs) => {
         if (!cancelled) {
-          setDocuments(filtered);
-          setPrimaryId(filtered[0]?.id || "");
+          setAllDocs(Array.isArray(docs) ? docs : []);
         }
-      } catch (err) {
+      })
+      .catch((err) => {
         if (!cancelled) {
           setError(err.message || "Unable to load documents.");
         }
-      } finally {
+      })
+      .finally(() => {
         if (!cancelled) setLoading(false);
-      }
-    }
-
-    loadDocuments();
+      });
 
     return () => {
       cancelled = true;
     };
-  }, [open, sessionId, sessions]);
+  }, [open]);
+
+  useEffect(() => {
+    if (!open) return;
+    const session = sessions.find((s) => s.id === sessionId);
+    const ids = new Set(
+      (session?.documents || []).map((d) => (typeof d === "string" ? d : d.id))
+    );
+    const filtered = allDocs.filter(
+      (d) => d.status === "Ready" && (!sessionId || ids.has(d.id))
+    );
+    setDocuments(filtered);
+    const nextPrimary = filtered.some((d) => d.id === primaryId)
+      ? primaryId
+      : filtered[0]?.id || "";
+    setPrimaryId(nextPrimary);
+    setComparisonIds((prev) => {
+      const validPrev = prev.filter((id) => id !== nextPrimary && filtered.some((d) => d.id === id));
+      if (sessionId && filtered.length >= 2 && validPrev.length === 0) {
+        return filtered.filter((d) => d.id !== nextPrimary).map((d) => d.id);
+      }
+      return validPrev;
+    });
+  }, [open, sessionId, sessions, allDocs]);
 
   function toggleComparison(id) {
     setComparisonIds(prev =>

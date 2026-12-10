@@ -1,7 +1,8 @@
 import React, {
   useState,
   useEffect,
-  useCallback
+  useCallback,
+  useMemo
 } from "react";
 
 import {
@@ -53,8 +54,14 @@ export default function OrchestrationView({
     }
   }, []);
 
+  const summary = useMemo(() => getPipelineSummary(documents), [documents]);
+
   useEffect(() => {
     refreshDocuments();
+  }, [refreshDocuments]);
+
+  useEffect(() => {
+    if (summary.processing === 0 && summary.queued === 0) return;
 
     const timer = setInterval(
       refreshDocuments,
@@ -62,12 +69,11 @@ export default function OrchestrationView({
     );
 
     return () => clearInterval(timer);
-  }, [refreshDocuments]);
+  }, [refreshDocuments, summary.processing, summary.queued]);
 
-  const summary = getPipelineSummary(documents);
-
-  const selectedDocument = documents.find(
-    d => d.id === selectedId
+  const selectedDocument = useMemo(
+    () => documents.find((d) => d.id === selectedId),
+    [documents, selectedId]
   );
 
   const completedStages = selectedDocument

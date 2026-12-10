@@ -39,7 +39,7 @@ EXCLUDED_DIRS = {
     ".vscode",
 }
 
-EXCLUDED_SUFFIXES = {".pyc", ".pyo", ".log", ".db", ".sqlite", ".sqlite3", ".tmp"}
+EXCLUDED_SUFFIXES = {".pyc", ".pyo", ".log", ".db", ".sqlite", ".sqlite3", ".tmp", ".backup"}
 
 EXCLUDED_FILES = {".DS_Store", "Thumbs.db"}
 

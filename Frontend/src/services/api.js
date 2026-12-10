@@ -7,6 +7,38 @@
 const API_BASE = import.meta.env.VITE_API_BASE_URL || "/api";
 import { supabase } from "../lib/supabase";
 
+const LOCAL_SESSION_KEY = "finresearch_local_session";
+
+export function getStoredLocalSession() {
+  try {
+    const raw = localStorage.getItem(LOCAL_SESSION_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed?.access_token || !parsed?.user?.id) return null;
+    if (parsed.expires_at && Number(parsed.expires_at) * 1000 <= Date.now()) {
+      localStorage.removeItem(LOCAL_SESSION_KEY);
+      return null;
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+export function saveStoredLocalSession(session) {
+  try {
+    if (session?.access_token && session?.user?.id) {
+      localStorage.setItem(LOCAL_SESSION_KEY, JSON.stringify(session));
+    }
+  } catch {}
+}
+
+export function clearStoredLocalSession() {
+  try {
+    localStorage.removeItem(LOCAL_SESSION_KEY);
+  } catch {}
+}
+
 export class ApiError extends Error {
   constructor(message, status = 500, detail = null) {
     super(message);
@@ -16,16 +48,7 @@ export class ApiError extends Error {
   }
 }
 
-let isBackendOnline = false;
 let lastKnownHealth = null;
-
-export function getBackendStatus() {
-  return isBackendOnline ? "live" : "offline";
-}
-
-export function getLastKnownHealth() {
-  return lastKnownHealth;
-}
 
 export function formatFileSize(bytes) {
   if (bytes === null || bytes === undefined) return null;
@@ -36,26 +59,54 @@ export function formatFileSize(bytes) {
   return parseFloat((bytes / Math.pow(k, i)).toFixed(1)) + " " + (sizes[i] || "B");
 }
 
-async function request(endpoint, options = {}) {
-  const { data, error } = await supabase.auth.getSession();
+let cachedSessionPromise = null;
+supabase.auth.onAuthStateChange(() => {
+  cachedSessionPromise = null;
+});
 
-if (error) {
-  throw new ApiError("Unable to retrieve session", 401);
+async function getAccessToken() {
+  const localSession = getStoredLocalSession();
+  if (localSession?.access_token) {
+    return localSession.access_token;
+  }
+  if (!cachedSessionPromise) {
+    cachedSessionPromise = supabase.auth.getSession().finally(() => {
+      setTimeout(() => {
+        cachedSessionPromise = null;
+      }, 5000);
+    });
+  }
+  const { data, error } = await cachedSessionPromise;
+  if (error) {
+    return null;
+  }
+  return data.session?.access_token || null;
 }
 
-const accessToken = data.session?.access_token;
+async function request(endpoint, options = {}) {
+  const accessToken = options.skipAuth ? null : await getAccessToken();
   const url = `${API_BASE}${endpoint}`;
   const timeoutMs = options.timeout || (endpoint.includes("/upload") || endpoint.includes("/process") ? 60000 : 20000);
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+  const externalSignal = options.signal;
+  const onExternalAbort = () => controller.abort();
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      clearTimeout(timeoutId);
+      controller.abort();
+    } else {
+      externalSignal.addEventListener("abort", onExternalAbort, { once: true });
+    }
+  }
 
   const headers = {
     Accept: "application/json",
     ...(options.headers || {})
   };
   if (accessToken) {
-  headers["Authorization"] = `Bearer ${accessToken}`;
-}
+    headers["Authorization"] = `Bearer ${accessToken}`;
+  }
 
   if (options.body && !(options.body instanceof FormData)) {
     headers["Content-Type"] = "application/json";
@@ -66,10 +117,9 @@ const accessToken = data.session?.access_token;
     response = await fetch(url, {
       ...options,
       headers,
-      signal: options.signal || controller.signal
+      signal: controller.signal
     });
   } catch (netErr) {
-    clearTimeout(timeoutId);
     if (netErr.name === "AbortError") {
       throw new ApiError(
         `Request to ${endpoint} timed out after ${timeoutMs / 1000}s.`,
@@ -77,7 +127,6 @@ const accessToken = data.session?.access_token;
         netErr
       );
     }
-    isBackendOnline = false;
     throw new ApiError(
       `Cannot connect to FastAPI backend at ${url}. Please verify that the backend server is running on port 8000.`,
       0,
@@ -85,6 +134,7 @@ const accessToken = data.session?.access_token;
     );
   } finally {
     clearTimeout(timeoutId);
+    if (externalSignal) externalSignal.removeEventListener("abort", onExternalAbort);
   }
   if (response.ok && options.responseType === "blob") {
     return await response.blob();
@@ -106,7 +156,6 @@ const accessToken = data.session?.access_token;
   }
 
   if (!response.ok) {
-    isBackendOnline = true; // Server is reachable but returned an HTTP error code
     let errorDetail = responseData?.detail || responseData?.message || response.statusText;
     if (Array.isArray(errorDetail)) {
       errorDetail = errorDetail.map((e) => `${e.loc ? e.loc.join(".") : "field"}: ${e.msg}`).join("; ");
@@ -120,7 +169,6 @@ const accessToken = data.session?.access_token;
     );
   }
 
-  isBackendOnline = true;
   return responseData;
 }
 
@@ -279,7 +327,6 @@ export const api = {
   async getHealth() {
     try {
       const res = await request("/health", { method: "GET", timeout: 8000 });
-      isBackendOnline = true;
       lastKnownHealth = res;
       const isHealthy = res.status === "healthy";
       return {
@@ -299,8 +346,6 @@ export const api = {
       };
     } catch (err) {
       if (err.status === 0) {
-        // Backend completely unreachable (server offline or network issue)
-        isBackendOnline = false;
         return {
           online: false,
           reachable: false,
@@ -315,8 +360,6 @@ export const api = {
           llm_engine: null
         };
       }
-      // Backend is reachable, but returned HTTP error (e.g. 500 or 503)
-      isBackendOnline = true;
       return {
         online: true,
         reachable: true,
@@ -334,22 +377,6 @@ export const api = {
     }
   },
 
-  async listWorkspaces() {
-    const res = await request("/workspaces", { method: "GET" });
-    return res || [];
-  },
-
-  async getWorkspace(workspaceId) {
-    return await request(`/workspaces/${encodeURIComponent(workspaceId)}`, { method: "GET" });
-  },
-
-  async createWorkspace(payload) {
-    return await request("/workspaces", {
-      method: "POST",
-      body: JSON.stringify(payload)
-    });
-  },
-
   async listWorkspaceSessions(workspaceId) {
     return await request(`/workspaces/${encodeURIComponent(workspaceId)}/sessions`, { method: "GET" });
   },
@@ -359,10 +386,6 @@ export const api = {
       method: "POST",
       body: JSON.stringify(payload)
     });
-  },
-
-  async getSession(sessionId) {
-    return await request(`/sessions/${encodeURIComponent(sessionId)}`, { method: "GET" });
   },
 
   async updateSession(sessionId, payload) {
@@ -388,11 +411,6 @@ export const api = {
     const query = workspaceId ? `?workspace_id=${encodeURIComponent(workspaceId)}` : "";
     const docs = await request(`/documents${query}`, { method: "GET" });
     return (docs || []).map(adaptDocument);
-  },
-
-  async getDocument(documentId) {
-    const doc = await request(`/documents/${encodeURIComponent(documentId)}`, { method: "GET" });
-    return adaptDocument(doc);
   },
 
   async uploadDocument(file, workspaceId = null, sessionId = null) {
@@ -512,23 +530,25 @@ export const api = {
     });
   },
 
-  async generateReport(documentId, comparisonDocumentIds = []) {
+  async generateReport(documentId, comparisonDocumentIds = [], sessionId = null) {
     return await request("/reports/generate", {
       method: "POST",
       body: JSON.stringify({
         document_id: documentId,
-        comparison_document_ids: comparisonDocumentIds
+        comparison_document_ids: comparisonDocumentIds,
+        ...(sessionId ? { session_id: sessionId } : {})
       }),
       timeout: 180000
     });
   },
 
-  async exportReportPdf(documentId, comparisonDocumentIds = []) {
+  async exportReportPdf(documentId, comparisonDocumentIds = [], sessionId = null) {
     return await request("/reports/export/pdf", {
       method: "POST",
       body: JSON.stringify({
         document_id: documentId,
-        comparison_document_ids: comparisonDocumentIds
+        comparison_document_ids: comparisonDocumentIds,
+        ...(sessionId ? { session_id: sessionId } : {})
       }),
       responseType: "blob",
       headers: {
@@ -579,13 +599,6 @@ export const api = {
       }
     );
   },
-  async getWorkflowRunStatus(runId) {
-    return await request(`/workflows/${encodeURIComponent(runId)}/status`, { method: "GET" });
-  },
-
-  getDocumentFileUrl(documentId) {
-    return `${API_BASE}/documents/${encodeURIComponent(documentId)}/file`;
-  },
 
   async getDefaultWorkspace() {
     return request("/workspaces/default", {
@@ -595,10 +608,31 @@ export const api = {
 
   async deleteDocument(documentId) {
     return await request(`/documents/${encodeURIComponent(documentId)}`, { method: "DELETE" });
+  },
+
+  async getAuthStatus() {
+    return await request("/auth/status", { skipAuth: true, timeout: 6000 });
+  },
+
+  async getAuthMe() {
+    return await request("/auth/me", { timeout: 6000 });
+  },
+
+  async loginLocal(email, password) {
+    return await request("/auth/login", {
+      method: "POST",
+      skipAuth: true,
+      body: JSON.stringify({ email, password })
+    });
+  },
+
+  async registerLocal(email, password, fullName = "") {
+    return await request("/auth/register", {
+      method: "POST",
+      skipAuth: true,
+      body: JSON.stringify({ email, password, full_name: fullName })
+    });
   }
 };
 
 export default api;
-export async function getAuthenticatedUser() {
-  return request("/auth/me");
-}

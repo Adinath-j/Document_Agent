@@ -42,19 +42,13 @@ class ExtractionAgentService:
         
         """Execute full financial extraction pipeline for a document."""
 
-        document = self.repo.get_user_document(
-            document_id, user_id
-        )
-
-        if not document:
+        doc = self.repo.get_user_document(document_id, user_id)
+        if not doc:
             raise ValueError("Document not found.")
         logger.info("Starting financial extraction for document: %s", document_id)
-        doc = self.repo.get_document_by_id(document_id)
-        if not doc:
-            raise ValueError(f"Document {document_id} not found in database.")
 
         filename = doc.get("filename", "document.pdf")
-        company_name = doc.get("metadata", {}).get("company_name")
+        company_name = (doc.get("metadata") or {}).get("company_name")
 
         # 1. Gather document chunks (from argument or vector store retrieval)
         doc_chunks = chunks
@@ -91,7 +85,15 @@ class ExtractionAgentService:
                 "unit": m.unit,
                 "period_type": m.period.value,
                 "fiscal_year": m.fiscal_year,
-                "statement_type": "KEY_RATIOS" if m.is_calculated else ("INCOME_STATEMENT" if name in financials.income_statement else "BALANCE_SHEET"),
+                "statement_type": (
+                    "KEY_RATIOS"
+                    if m.is_calculated
+                    else (
+                        "INCOME_STATEMENT"
+                        if name in financials.income_statement
+                        else ("CASH_FLOW" if name in financials.cash_flow else "BALANCE_SHEET")
+                    )
+                ),
                 "is_calculated": m.is_calculated,
                 "formula": m.formula,
                 "is_consolidated": m.is_consolidated,

@@ -6,7 +6,6 @@ import {
   FileText,
   Cpu,
   Layers,
-  ShieldCheck,
   AlertTriangle,
   TrendingUp,
   Search,
@@ -62,19 +61,11 @@ export const NAVIGATION_ITEMS = [
   },
   {
     id: "extraction",
-    label: "Financial Extraction",
+    label: "Metrics & Evidence",
     icon: Layers,
     page: "Analysis",
     tab: "extraction",
-    matchPages: ["Extraction", "Extracted Financials"]
-  },
-  {
-    id: "evidence",
-    label: "Evidence Validation",
-    icon: ShieldCheck,
-    page: "Analysis",
-    tab: "evidence",
-    matchPages: ["Evidence Validation", "Citations"]
+    matchPages: ["Extraction", "Extracted Financials", "Evidence Validation", "Citations", "Metrics & Evidence"]
   },
   {
     id: "redflags",
@@ -151,10 +142,7 @@ export default function Sidebar({
       return activePage === "Documents" && documentSubView === "details";
     }
     if (item.id === "extraction") {
-      return activePage === "Analysis" && (analysisTab === "extraction" || !analysisTab);
-    }
-    if (item.id === "evidence") {
-      return activePage === "Analysis" && analysisTab === "evidence";
+      return activePage === "Analysis" && (analysisTab === "extraction" || analysisTab === "evidence" || !analysisTab);
     }
     if (item.id === "redflags") {
       return activePage === "Analysis" && analysisTab === "redflags";

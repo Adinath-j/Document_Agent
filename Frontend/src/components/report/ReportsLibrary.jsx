@@ -13,15 +13,10 @@ import {
   Clock,
   CheckCircle2,
   Building2,
-  FolderOpen,
-  Layers,
-  Printer,
-  Sparkles,
   RefreshCw,
   LayoutGrid,
   List
 } from "lucide-react";
-import { REPORT_STATUSES } from "../../data/reportData";
 
 export default function ReportsLibrary({
   reports = [],

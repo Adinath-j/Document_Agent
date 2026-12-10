@@ -187,6 +187,7 @@ class DocumentAgentService:
         doc_record = {
             "document_id": document_id,
             "workspace_id": workspace_id,
+            "session_id": session_id,
             "user_id": user_id,
             "sha256": file_hash,
             "filename": filename,
@@ -238,7 +239,7 @@ class DocumentAgentService:
                 indexed_successfully = True
             except Exception as e:
                 logger.exception("Failed to index document %s into vector store: %s", document_id, e)
-                if not existing_doc:
+                if not existing_doc or existing_doc.get("indexed", 0) == 0:
                     try:
                         self.storage.delete_file(document_id)
                     except Exception:
@@ -349,6 +350,13 @@ class DocumentAgentService:
         embeddings = generate_embeddings(
             [chunk["text"] for chunk in chunks]
         )
+
+        if hasattr(self.vector_store, "delete_owned_chunks"):
+            self.vector_store.delete_owned_chunks(
+                document_id,
+                user_id=user_id,
+                workspace_id=workspace_id,
+            )
 
         self.vector_store.upsert_chunks(
             chunks, embeddings
@@ -468,6 +476,15 @@ class DocumentAgentService:
 
             query_emb = generate_embeddings([clean_query])[0]
 
+            is_financial_query = any(
+                kw in clean_query.lower()
+                for kw in (
+                    "revenue", "income", "profit", "asset", "liabilit", "equity",
+                    "debt", "cash flow", "margin", "ratio", "balance sheet",
+                    "statement", "segment", "table", "financial",
+                )
+            )
+
             for doc in documents:
 
                 filters = {
@@ -479,24 +496,27 @@ class DocumentAgentService:
                 if filter_tables_only:
                     filters["is_table"] = True
 
+                search_k = max(top_k, min(top_k * 2, 20)) if (is_financial_query and not filter_tables_only) else top_k
                 matches = self.vector_store.search_chunks(
                     query_embedding=query_emb,
-                    top_k=top_k,
+                    top_k=search_k,
                     filters=filters
                 )
 
                 for match in matches:
-
                     metadata = match.get("metadata") or {}
-
                     if all(
                         metadata.get(key) == value
                         for key, value in filters.items()
                     ):
                         raw_results.append(match)
 
+        best_dist = min((r["distance"] for r in raw_results), default=0.0)
         raw_results.sort(
-            key=lambda r: r["distance"]
+            key=lambda r: (
+                0 if (is_financial_query and not filter_tables_only and (r.get("metadata") or {}).get("is_table") and r["distance"] <= best_dist + 0.15) else 1,
+                r["distance"],
+            )
         )
 
         items = [

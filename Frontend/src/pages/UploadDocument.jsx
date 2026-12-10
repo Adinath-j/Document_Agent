@@ -6,25 +6,18 @@ import {
   AlertTriangle,
   X,
   Trash2,
-  Eye,
   ArrowLeft,
   Building2,
-  Calendar,
-  Layers,
-  Sparkles,
-  ShieldCheck,
-  Cpu,
-  Info,
-  Clock,
+  Eye,
   RefreshCw,
   FolderOpen
 } from "lucide-react";
 import Button from "../components/ui/Button";
 import Badge from "../components/ui/Badge";
 import { SEED_COMPANIES } from "../data/seedData";
-import { DOCUMENT_TYPES, formatFileSize } from "../data/documentData";
-import DocumentViewer from "../components/DocumentViewer";
-import api from "../services/api";
+import { DOCUMENT_TYPES } from "../data/documentData";
+import api, { formatFileSize } from "../services/api";
+import { findMatchingSessionId } from "../lib/sessionMatch";
 import toast from "react-hot-toast";
 
 const MAX_FILE_SIZE_BYTES = 50 * 1024 * 1024; // 50 MB
@@ -47,6 +40,7 @@ export default function UploadDocument({
   const [customCompanyName, setCustomCompanyName] = useState("");
   const [docType, setDocType] = useState("Annual Report");
   const [selectedSessionId, setSelectedSessionId] = useState(activeSession?.id || (sessions[0]?.id || ""));
+  const [hasManualSessionSelection, setHasManualSessionSelection] = useState(false);
   const [simulateError, setSimulateError] = useState(false);
 
   // Simulation State
@@ -65,6 +59,22 @@ export default function UploadDocument({
     { name: "Indexing", label: "1536-dimensional vector embedding & HNSW index" },
     { name: "Ready", label: "Grounded & verified for multi-agent reasoning" }
   ];
+
+  // Sync session linkage when sessions arrive asynchronously or file matches a session
+  useEffect(() => {
+    if (hasManualSessionSelection) return;
+    if (file?.name) {
+      const matched = findMatchingSessionId(file.name, sessions, activeSession?.id);
+      if (matched) {
+        setSelectedSessionId(matched);
+        return;
+      }
+    }
+    if (!selectedSessionId) {
+      const fallbackId = activeSession?.id || sessions[0]?.id || "";
+      if (fallbackId) setSelectedSessionId(fallbackId);
+    }
+  }, [sessions, activeSession?.id, file?.name, selectedSessionId, hasManualSessionSelection]);
 
   // Clean up object URLs on unmount or file reset
   useEffect(() => {
@@ -127,6 +137,17 @@ export default function UploadDocument({
       else if (fname.includes("microsoft") || fname.includes("msft")) setSelectedTicker("MSFT");
       else if (fname.includes("tcs") || fname.includes("tata")) setSelectedTicker("TCS");
       else if (fname.includes("infosys") || fname.includes("infy")) setSelectedTicker("INFY");
+
+      if (!hasManualSessionSelection) {
+        const matchedSessionId = findMatchingSessionId(
+          pickedFile.name,
+          sessions,
+          activeSession?.id
+        );
+        if (matchedSessionId) {
+          setSelectedSessionId(matchedSessionId);
+        }
+      }
     }
   }
 
@@ -156,6 +177,7 @@ export default function UploadDocument({
     if (blobUrl) URL.revokeObjectURL(blobUrl);
     setFile(null);
     setBlobUrl(null);
+    setHasManualSessionSelection(false);
     setValidationError("");
     if (fileInputRef.current) fileInputRef.current.value = "";
   }
@@ -191,12 +213,6 @@ export default function UploadDocument({
       setUploadProgress(80);
       setCurrentStageIndex(3); // Indexing
 
-      const health = api.getLastKnownHealth ? api.getLastKnownHealth() : null;
-      let embeddingModel = health?.embedding_engine?.model || null;
-      if (embeddingModel && health?.embedding_engine?.dimension) {
-        embeddingModel = `${embeddingModel} (${health.embedding_engine.dimension}-dim)`;
-      }
-
       const comp = SEED_COMPANIES[selectedTicker];
       const compName = selectedTicker === "CUSTOM"
         ? (customCompanyName || "Custom Enterprise")
@@ -216,7 +232,6 @@ export default function UploadDocument({
         created_at: new Date().toISOString(),
         metadata: {
           file_size_bytes: file.size,
-          embedding_model: embeddingModel,
           ocr_engine: "PyMuPDF High-Fidelity Extraction"
         }
       });
@@ -561,11 +576,15 @@ export default function UploadDocument({
                     onChange={(e) => setDocType(e.target.value)}
                     disabled={isSimulating}
                   >
-                    {DOCUMENT_TYPES.map((dt) => (
-                      <option key={dt} value={dt}>
-                        {dt}
-                      </option>
-                    ))}
+                    {DOCUMENT_TYPES.map((dt) => {
+                      const value = typeof dt === "string" ? dt : dt.value;
+                      const label = typeof dt === "string" ? dt : dt.label;
+                      return (
+                        <option key={value} value={value}>
+                          {label}
+                        </option>
+                      );
+                    })}
                   </select>
                 </div>
 
@@ -575,7 +594,10 @@ export default function UploadDocument({
                   <select
                     className="fin-select w-full"
                     value={selectedSessionId}
-                    onChange={(e) => setSelectedSessionId(e.target.value)}
+                    onChange={(e) => {
+                      setHasManualSessionSelection(true);
+                      setSelectedSessionId(e.target.value);
+                    }}
                     disabled={isSimulating}
                   >
                     {sessions.map((s) => (
@@ -654,7 +676,7 @@ export default function UploadDocument({
                 <X size={18} />
               </button>
             </div>
-            <div className="flex-1 overflow-auto p-4 h-[600px]">
+            <div className="flex-1 overflow-auto p-4 h-auto">
               <iframe
                 src={blobUrl}
                 title={file.name}

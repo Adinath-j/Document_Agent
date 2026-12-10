@@ -12,15 +12,14 @@ findings. No section fabricates a financial value.
 from __future__ import annotations
 from app.agents.comparison_agent.service import ComparisonAgentService
 import logging
+import re
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Dict, List, Optional
 from uuid import uuid4
 
 from app.agents.research_agent.service import (
     _METRIC_LABELS,
-    _PERCENT_METRICS,
-    _RATIO_METRICS,
     format_metric_value,
 )
 from app.infrastructure.database import DatabaseRepositoryInterface, get_database_repository
@@ -107,14 +106,22 @@ class ReportAgentService:
             )
 
         metadata = doc.get("metadata") or {}
-
-        company_name = (
-            metadata.get("company_name")
-            or doc.get("filename", "document.pdf")
-            .rsplit(".", 1)[0]
-            .replace("_", " ")
-            .title()
-        )
+        raw_stem = doc.get("filename", "document.pdf").rsplit(".", 1)[0]
+        cleaned_stem = re.sub(
+            r"[-_](?:ar|10k|10q|annual[-_ ]report|fy\d{2,4}(?:q\d)?|\d{2,4})(?:[-_].*)?$",
+            "",
+            raw_stem,
+            flags=re.I,
+        ).replace("-", " ").replace("_", " ").strip()
+        canonical_company_names = {
+            "infosys": "Infosys Limited",
+            "msft": "Microsoft Corporation",
+            "tcs": "Tata Consultancy Services",
+            "wipro": "Wipro Limited",
+            "hcltech": "HCLTech Limited",
+        }
+        inferred_company = canonical_company_names.get(cleaned_stem.lower()) or (cleaned_stem.title() if cleaned_stem else raw_stem.replace("_", " ").title())
+        company_name = metadata.get("company_name") or inferred_company
 
         fiscal_year = next(
             (
@@ -326,8 +333,15 @@ class ReportAgentService:
                 source = f"p. {page}" if page is not None else "Unavailable"
                 if metric.get("is_calculated"):
                     source += " (calculated)"
+                unit_str = str(metric.get("unit") or "").upper()
+                if unit_str == "PERCENT":
+                    unit_col = "%"
+                elif unit_str == "RATIO":
+                    unit_col = "x"
+                else:
+                    unit_col = f"{metric.get('currency', '')} {metric.get('unit', '')}".strip()
                 lines.append(
-                    f"| {label} | {display} | {metric.get('currency', '')} {metric.get('unit', '')} | {source} |"
+                    f"| {label} | {display} | {unit_col} | {source} |"
                 )
                 if page is not None:
                     citations.append(
@@ -465,6 +479,10 @@ class ReportAgentService:
             lines.append("| --- | --- | --- |")
 
             for metric in company.metrics:
+                label = _METRIC_LABELS.get(
+                    metric.metric_name,
+                    metric.metric_name,
+                )
 
                 if (
                     company.document_id,
@@ -472,15 +490,10 @@ class ReportAgentService:
                 ) not in supported:
 
                     lines.append(
-                        f"| {metric.metric_name} "
-                        "| Unavailable | — |"
+                        f"| {label} "
+                        "| Unavailable | Unavailable |"
                     )
                     continue
-
-                label = _METRIC_LABELS.get(
-                    metric.metric_name,
-                    metric.metric_name
-                )
 
                 lines.append(
                     f"| {label} "

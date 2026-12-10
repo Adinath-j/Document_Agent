@@ -8,16 +8,9 @@ import {
   Calendar,
   Building2,
   FileText,
-  Clock,
-  CheckCircle2,
-  AlertCircle,
   Copy,
   Trash2,
   ArrowRight,
-  Sparkles,
-  ExternalLink,
-  ChevronRight,
-  ShieldCheck,
   X
 } from "lucide-react";
 import Button from "../components/ui/Button";
@@ -33,7 +26,6 @@ import {
 } from "../components/ui/Table";
 import { Dialog } from "../components/ui/Dialog";
 import EmptyState from "../components/ui/EmptyState";
-import { SEED_COMPANIES } from "../data/seedData";
 
 export default function WorkspaceDirectory({
   sessions,

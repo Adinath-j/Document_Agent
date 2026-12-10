@@ -1,30 +1,72 @@
-import React, { useState } from "react";
+import React, { useState, useEffect } from "react";
 import { Dialog } from "./ui/Dialog";
 import Button from "./ui/Button";
 import Badge from "./ui/Badge";
-import { UploadCloud, FileText, CheckCircle2, ShieldCheck, AlertCircle } from "lucide-react";
+import { UploadCloud, FileText, CheckCircle2, ShieldCheck } from "lucide-react";
 import { SEED_COMPANIES } from "../data/seedData";
 import toast from "react-hot-toast";
 import api from "../services/api";
-import { getStoredDocuments, saveStoredDocuments, formatFileSize } from "../data/documentData";
+import { findMatchingSessionId } from "../lib/sessionMatch";
 
-export default function UploadDocumentModal({ open, onClose, onUploadSuccess }) {
+export default function UploadDocumentModal({
+  open,
+  onClose,
+  onUploadSuccess,
+  sessions = [],
+  activeSession = null
+}) {
   const [file, setFile] = useState(null);
   const [selectedTicker, setSelectedTicker] = useState("INFY");
   const [docType, setDocType] = useState("Annual Report");
+  const [selectedSessionId, setSelectedSessionId] = useState(
+    activeSession?.id || sessions[0]?.id || ""
+  );
+  const [hasManualSessionSelection, setHasManualSessionSelection] = useState(false);
   const [isUploading, setIsUploading] = useState(false);
   const [uploadComplete, setUploadComplete] = useState(false);
+
+  useEffect(() => {
+    if (hasManualSessionSelection) return;
+    if (file?.name) {
+      const matched = findMatchingSessionId(file.name, sessions, activeSession?.id);
+      if (matched) {
+        setSelectedSessionId(matched);
+        return;
+      }
+    }
+    if (!selectedSessionId) {
+      const fallbackId = activeSession?.id || sessions[0]?.id || "";
+      if (fallbackId) setSelectedSessionId(fallbackId);
+    }
+  }, [open, sessions, activeSession?.id, file?.name, selectedSessionId, hasManualSessionSelection]);
+
+  function applySelectedFile(pickedFile) {
+    if (!pickedFile) return;
+    setFile(pickedFile);
+    const fname = pickedFile.name.toLowerCase();
+    if (fname.includes("apple") || fname.includes("aapl")) setSelectedTicker("AAPL");
+    else if (fname.includes("microsoft") || fname.includes("msft")) setSelectedTicker("MSFT");
+    else if (fname.includes("tcs") || fname.includes("tata")) setSelectedTicker("TCS");
+    else if (fname.includes("infosys") || fname.includes("infy")) setSelectedTicker("INFY");
+
+    if (!hasManualSessionSelection) {
+      const matched = findMatchingSessionId(pickedFile.name, sessions, activeSession?.id);
+      if (matched) {
+        setSelectedSessionId(matched);
+      }
+    }
+  }
 
   function handleFileDrop(e) {
     e.preventDefault();
     if (e.dataTransfer?.files && e.dataTransfer.files[0]) {
-      setFile(e.dataTransfer.files[0]);
+      applySelectedFile(e.dataTransfer.files[0]);
     }
   }
 
   function handleFileSelect(e) {
     if (e.target.files && e.target.files[0]) {
-      setFile(e.target.files[0]);
+      applySelectedFile(e.target.files[0]);
     }
   }
 
@@ -37,15 +79,9 @@ export default function UploadDocumentModal({ open, onClose, onUploadSuccess }) 
     setIsUploading(true);
 
     try {
-      const backendResult = await api.uploadDocument(file);
+      const backendResult = await api.uploadDocument(file, null, selectedSessionId || null);
       setIsUploading(false);
       setUploadComplete(true);
-
-      const health = api.getLastKnownHealth ? api.getLastKnownHealth() : null;
-      let embeddingModel = health?.embedding_engine?.model || null;
-      if (embeddingModel && health?.embedding_engine?.dimension) {
-        embeddingModel = `${embeddingModel} (${health.embedding_engine.dimension}-dim)`;
-      }
 
       const comp = SEED_COMPANIES[selectedTicker] || SEED_COMPANIES.INFY;
 
@@ -61,18 +97,9 @@ export default function UploadDocumentModal({ open, onClose, onUploadSuccess }) 
         created_at: new Date().toISOString(),
         metadata: {
           file_size_bytes: file.size,
-          embedding_model: embeddingModel,
           ocr_engine: "PyMuPDF High-Fidelity Extraction"
         }
       });
-
-      try {
-        const existing = getStoredDocuments();
-        const filtered = existing.filter((d) => d.id !== newDoc.id && d.name !== newDoc.name);
-        saveStoredDocuments([newDoc, ...filtered]);
-      } catch (err) {
-        console.warn("Storage sync failed:", err);
-      }
 
       if (onUploadSuccess) {
         onUploadSuccess(newDoc);
@@ -86,6 +113,8 @@ export default function UploadDocumentModal({ open, onClose, onUploadSuccess }) 
 
   function handleReset() {
     setFile(null);
+    setHasManualSessionSelection(false);
+    setSelectedSessionId(activeSession?.id || sessions[0]?.id || "");
     setIsUploading(false);
     setUploadComplete(false);
     onClose();
@@ -200,6 +229,25 @@ export default function UploadDocumentModal({ open, onClose, onUploadSuccess }) 
                 <option value="Earnings Call Transcript">Earnings Call Transcript</option>
               </select>
             </div>
+          </div>
+
+          <div>
+            <label className="fin-form-label">Associate with Research Session</label>
+            <select
+              className="fin-select"
+              value={selectedSessionId}
+              onChange={(e) => {
+                setHasManualSessionSelection(true);
+                setSelectedSessionId(e.target.value);
+              }}
+            >
+              {sessions.map((s) => (
+                <option key={s.id} value={s.id}>
+                  {s.title}
+                </option>
+              ))}
+              <option value="">General Library (No Session Linkage)</option>
+            </select>
           </div>
 
           <div className="fin-info-banner">

@@ -2,13 +2,10 @@ import React, { useState } from "react";
 import {
   X,
   ShieldCheck,
-  BookOpen,
   FileText,
   Copy,
   Check,
-  ExternalLink,
   AlertTriangle,
-  Building2,
   FileCheck2
 } from "lucide-react";
 

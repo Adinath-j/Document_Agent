@@ -1,5 +1,5 @@
 import React, { useState } from "react";
-import { X, BookOpen, CheckCircle, ExternalLink, ShieldCheck, Copy, Check } from "lucide-react";
+import { X, BookOpen, CheckCircle, ShieldCheck, Copy, Check } from "lucide-react";
 
 export default function CitationModal({ citation, onClose }) {
   const [copied, setCopied] = useState(false);

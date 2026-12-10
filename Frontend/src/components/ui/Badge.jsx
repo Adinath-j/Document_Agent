@@ -1,10 +1,11 @@
-﻿import React from "react";
+import React from "react";
 
 export default function Badge({
   children,
   variant = "default",
   size = "md",
   dot = false,
+  icon: Icon = null,
   className = "",
   ...props
 }) {
@@ -16,6 +17,7 @@ export default function Badge({
   return (
     <span className={classes} {...props}>
       {dot && <span className="fin-badge-dot" />}
+      {Icon && <Icon size={12} className="mr-1 shrink-0" />}
       {children}
     </span>
   );

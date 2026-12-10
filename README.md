@@ -1,156 +1,177 @@
-# Multi-Agent AI Analysis System for Financial Research and Business Insights
+# Multi-Agent Financial Research System
 
-**Infosys Springboard — Vidzai Digital**
+A full-stack financial research application for analyzing corporate filings such as annual reports, SEC Form 10-K/10-Q filings, and earnings transcripts. Uploaded PDFs are parsed, chunked, and indexed into a vector store so every extracted financial metric, ratio, red flag, research answer, comparison table, and exported PDF report links back to a document, page number, and source quote.
 
-An evidence-grounded multi-agent system that ingests corporate financial disclosures
-(annual reports, SEC 10-K/10-Q filings, earnings call transcripts), extracts audited
-financial metrics, validates every citation against the source PDF, detects forensic red
-flags, answers research questions, benchmarks peers, and drafts report sections.
-
-**Core directive — strict source grounding:** every figure, ratio, and finding is bound to a
-document, page, and verbatim quote. Arithmetic is performed in Python `Decimal`, not by an
-LLM. When a value cannot be sourced, the API returns `null` / an `unavailable_information`
-entry instead of inventing one.
-
----
-
-## Repository layout
+## Project Structure
 
 ```
 .
-├── Engine/          FastAPI backend, agents, orchestration, tests, seed filings
-├── Frontend/        React 19 + Vite analyst workspace
-├── docs/            handoff documentation (architecture, API, environment, status)
-├── .env.example     root configuration template (no real credentials)
-├── .gitignore       excludes secrets, databases, vector stores, uploads, build output
-└── package_submission.py  builds a clean submission ZIP (backend + frontend)
+├── Engine/          FastAPI backend, multi-agent pipeline, background worker, and tests
+├── Frontend/        React + Vite web application
+├── .env.example     Sample root environment variables
+└── .gitignore       Excludes env files, virtualenvs, local databases, uploads, slides, and docs
 ```
 
-- `Engine/README.md` — backend overview, endpoints, and local run guide.
-- `Frontend/README.md` — UI modules and frontend build guide.
-- `Engine/docs/` — agent architecture, API reference, data models, testing strategy,
-  validation report, and milestone implementation reports.
+More details for each part are in [Engine/README.md](Engine/README.md) and [Frontend/README.md](Frontend/README.md).
+
+## How the Pipeline Works
+
+1. **Document Agent (`Engine/app/agents/document_agent/`)**: Validates uploaded PDFs (up to 50 MB), deduplicates by SHA-256 hash, extracts text and financial tables using PyMuPDF, creates token-aware chunks, and indexes embeddings in ChromaDB (or Qdrant).
+2. **Extraction Agent (`Engine/app/agents/extraction_agent/`)**: Maps financial statement line items across Income Statement, Balance Sheet, and Cash Flow schedules, normalizes currencies/units, and computes financial ratios with Python `Decimal`.
+3. **Evidence Validation (`Engine/app/orchestration/evidence.py`)**: Checks each extracted figure and finding against the source document pages and quotes.
+4. **Red Flag Agent (`Engine/app/agents/red_flag_agent/`)**: Runs rule-based liquidity/leverage/cash-flow checks alongside disclosure scans.
+5. **Research Agent (`Engine/app/agents/research_agent/`)**: Answers single-document and multi-document questions with page citations and stores session chat history.
+6. **Comparison Agent (`Engine/app/agents/comparison_agent/`)**: Benchmarks extracted metrics and ratios across companies on normalized units.
+7. **Report Agent (`Engine/app/agents/report_agent/`)**: Builds 5-section research reports and exports PDFs with ReportLab.
 
 ---
 
-## Agents and pipeline
+## Local Setup Guide
 
-| # | Agent | Responsibility |
-|---|---|---|
-| 1 | Document Agent | PyMuPDF layout parsing, structure-aware chunking, embeddings, indexing |
-| 2 | Extraction Agent | GAAP/IFRS line-item mapping, `Decimal` ratios, page/quote citations |
-| — | Evidence Validation | Verifies cited document, page range, quote, and numeric value; rejects unsupported metrics and findings |
-| 3 | Red Flag Agent | Deterministic forensic rules plus disclosure audits |
-| 4 | Research Agent | Multi-document grounded Q&A with citations and session history |
-| 5 | Comparison Agent | Unit-normalized peer benchmarking with currency/period warnings |
-| 6 | Report Agent | 5-section research dossiers (Executive Summary, Key Financials, Red Flags, Company Comparison, Outlook), saved report persistence, and ReportLab PDF export |
+To run the full application locally, start three processes in separate terminals: the **Backend API**, the **Background Worker**, and the **Frontend UI**.
 
-Orchestration is a durable, database-backed pipeline (`POST /documents/{id}/process`)
-with per-agent run records and job status. See `Engine/docs/ORCHESTRATION.md` and
-`Engine/docs/AGENT_ARCHITECTURE.md`.
+### Prerequisites
+
+- Python 3.11 or newer
+- Node.js 18+ and npm
+- Optional: OpenAI or Gemini API key for cloud LLM reasoning (an offline `mock` + `hashing` / `sentence-transformers` mode works out of the box)
+- Optional: Supabase project for cloud PostgreSQL, Storage, and Google OAuth (if Supabase is not configured or unavailable, the app automatically uses local SQLite `Engine/documents.db` and local email/password sign-in)
 
 ---
 
-## Milestone status
+### 1. Backend Setup (`Engine/`)
 
-| Milestone | Scope | Status |
-|---|---|---|
-| 1 | Document intelligence, workspaces/sessions, ingestion, vector indexing, Supabase auth & ownership | Complete |
-| 2 | Extraction Agent (`Decimal` ratios), Red Flag Agent, sequential orchestration | Complete |
-| 2.4 | Evidence validation, hallucination suppression, seed validation report | Complete |
-| 3 | Research Agent, Comparison Agent, conversational UI, persisted chat history | Complete |
-| 4 | 5-section Report Agent, ReportLab PDF export, SQLite & PostgreSQL report persistence, `ReportView` UI, Qdrant/PostgreSQL ownership isolation | Complete |
-
-Details and evidence: `Engine/docs/IMPLEMENTATION_STATUS.md`,
-`Engine/docs/MILESTONE_2_4_AND_3_IMPLEMENTATION.md`, `Engine/docs/VALIDATION_REPORT.md`.
-
----
-
-## Local setup
-
-### Backend
+Open a terminal in the project root:
 
 ```powershell
 cd Engine
 python -m venv venv
-.\venv\Scripts\python.exe -m pip install -r requirements.txt
-copy .env.example .env          # then edit values; never commit .env
-.\venv\Scripts\python.exe -m uvicorn main:app --host 0.0.0.0 --port 8000
+.\venv\Scripts\Activate.ps1
+python -m pip install --upgrade pip
+pip install -r requirements.txt
 ```
 
-API docs: <http://localhost:8000/docs>. The optional durable worker runs with
-`.\venv\Scripts\python.exe worker.py`.
-
-Offline profile (no cloud keys): `EMBEDDING_PROVIDER=hashing`, `VECTOR_STORE_TYPE=chroma`,
-`LLM_PROVIDER=mock`, `STORAGE_PROVIDER=local`. `chromadb` is optional; if it is missing the
-system falls back to a dependency-free persistent JSON cosine index.
-
-### Frontend
+On macOS/Linux:
 
 ```bash
+cd Engine
+python3 -m venv venv
+source venv/bin/activate
+python -m pip install --upgrade pip
+pip install -r requirements.txt
+```
+
+Create your local environment file from the template:
+
+```powershell
+copy .env.example .env
+```
+
+For a **local setup** (SQLite + local file storage + ChromaDB + local auth), `Engine/.env` works with:
+
+```dotenv
+APP_ENV=development
+DEBUG=true
+PORT=8000
+AUTH_MODE=auto
+
+DATABASE_URL=
+SQLITE_DB_PATH=documents.db
+
+STORAGE_PROVIDER=local
+UPLOAD_DIR=uploads
+SEED_DOCS_DIR=seed_documents
+
+VECTOR_STORE_TYPE=chroma
+CHROMA_DB_DIR=chroma_db
+CHROMA_COLLECTION=financial_chunks_local_minilm_v1
+
+EMBEDDING_PROVIDER=sentence-transformers
+EMBEDDING_MODEL=sentence-transformers/all-MiniLM-L6-v2
+EMBEDDING_DIMENSION=384
+
+LLM_PROVIDER=mock
+# Optional cloud keys:
+# OPENAI_API_KEY=...
+# GEMINI_API_KEY=...
+```
+
+Start the FastAPI backend server:
+
+```powershell
+.\venv\Scripts\python.exe -m uvicorn main:app --host 127.0.0.1 --port 8000 --reload
+```
+
+Verify it is running:
+- Health check: <http://127.0.0.1:8000/health>
+- Swagger API docs: <http://127.0.0.1:8000/docs>
+
+---
+
+### 2. Background Worker Setup (`Engine/worker.py`)
+
+The worker polls `ai_processing_jobs` and runs the multi-agent pipeline (`Document Agent -> Extraction Agent -> Validation -> Red Flag Agent -> Persistence`) for queued jobs.
+
+Open a **second terminal** in `Engine/` with the same virtual environment:
+
+```powershell
+cd Engine
+.\venv\Scripts\python.exe worker.py
+```
+
+On macOS/Linux:
+
+```bash
+cd Engine
+./venv/bin/python worker.py
+```
+
+Keep this terminal running alongside the backend server.
+
+---
+
+### 3. Frontend Setup (`Frontend/`)
+
+Open a **third terminal** in the project root:
+
+```powershell
 cd Frontend
-npm ci
+copy .env.example .env
+npm install
 npm run dev
 ```
 
-Vite serves on port 5173 and proxies `/api` to `http://localhost:8000`.
+For local mode, `Frontend/.env` only needs:
 
-### Seed filings
-
-```powershell
-cd Engine
-.\venv\Scripts\python.exe scripts\test_seed_ingestion.py
+```dotenv
+VITE_API_BASE_URL=/api
+PORT=5173
 ```
 
-Four FY25 annual report PDFs ship in `Engine/seed_documents/` (`infosys_annual_report_fy25.pdf`,
-`tcs_annual_report_fy25.pdf`, `wipro_annual_report_fy25.pdf`, `hcltech_annual_report_fy25.pdf`),
-supported by the default `50 MiB` (`52428800` bytes) `MAX_FILE_SIZE` setting.
+Open <http://localhost:5173> in your browser. Vite proxies `/api/*` requests to `http://127.0.0.1:8000`.
+
+- If Supabase Auth is not configured or reachable, use **Create Account** on the login screen to register a local account (email + password) and sign in.
+- If you configure `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY` (along with `SUPABASE_URL` and `SUPABASE_KEY` in `Engine/.env`) for an active Supabase project, Google OAuth sign-in will also appear automatically.
 
 ---
 
-## Tests and validation
+## Running Tests
+
+All automated tests use isolated temporary databases, upload folders, and vector indexes so they will not alter your local `documents.db` or `uploads/` folder.
 
 ```powershell
 cd Engine
-.\venv\Scripts\python.exe run_tests.py                      # 124 tests pass (0 failures)
-.\venv\Scripts\python.exe test_final.py                     # 24/24 security, integration & UI build checks pass
-.\venv\Scripts\python.exe -m pytest tests -q                # 124 passed
+
+# Main pytest suite
+.\venv\Scripts\python.exe run_tests.py
+
+# Full verification runner (syntax, auth/isolation, reports, seed PDFs, frontend build)
+.\venv\Scripts\python.exe test_final.py
 ```
 
-The test runner uses an isolated temporary SQLite database, temporary upload directory, and a
-temporary vector index, so demo data in `documents.db` and `Engine/seed_documents/` is never modified.
-
----
-
-## Configuration and secrets
-
-Copy `.env.example` (or `Engine/.env.example`) to `.env` and fill in values locally.
-Keys are read from the environment by `Engine/app/config.py`.
-
-| Variable group | Purpose |
-|---|---|
-| `DATABASE_URL` / `SQLITE_DB_PATH` | Supabase PostgreSQL in production, SQLite locally |
-| `STORAGE_PROVIDER`, `SUPABASE_*`, `UPLOAD_DIR` | Local filesystem or Supabase Storage |
-| `VECTOR_STORE_TYPE`, `QDRANT_*`, `CHROMA_*` | Qdrant primary, ChromaDB fallback |
-| `EMBEDDING_PROVIDER`, `EMBEDDING_MODEL`, `EMBEDDING_DIMENSION` | OpenAI, SentenceTransformers, or offline hashing |
-| `VITE_API_BASE_URL`, `VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY` | Frontend proxy base path and Supabase Auth client (`Frontend/.env`) |
-
-No credentials are committed. `.gitignore` excludes `.env*` (except `.env.example`),
-databases, vector stores, uploaded PDFs, logs, virtualenvs, `node_modules`, and build output.
-
-**Verified profile:** Python 3.14 venv + Node v24.22.1 Vite build with SQLite, ChromaDB/LocalJSON,
-hashing embeddings, mock LLM, and mocked contract/isolation verification for PostgreSQL, Qdrant,
-and Supabase Storage adapters. Live cloud runs require valid credentials in `.env` and `Frontend/.env`.
-
----
-
-## Packaging a submission
+To build the frontend production bundle manually:
 
 ```powershell
-cd Engine
-.\venv\Scripts\python.exe ..\package_submission.py
+cd Frontend
+npm run build
 ```
-
-Produces `Infosys-Springboard-submission.zip` next to the project folder containing
-`Engine/`, `Frontend/`, `docs/`, and the root files, while excluding runtime artifacts, and
-then verifies that the required entry points are present inside the archive.

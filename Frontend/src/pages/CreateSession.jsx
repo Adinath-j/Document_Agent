@@ -1,15 +1,8 @@
 import React, { useState } from "react";
 import {
-  FileText,
-  Building2,
   CheckCircle,
-  Sparkles,
-  ArrowRight,
-  ShieldCheck,
-  Bot,
   AlertTriangle,
-  HelpCircle,
-  X
+  ShieldCheck
 } from "lucide-react";
 import Button from "../components/ui/Button";
 import { Card, CardHeader, CardTitle, CardContent } from "../components/ui/Card";

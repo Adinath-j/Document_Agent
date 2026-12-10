@@ -57,7 +57,8 @@ export default function ReportView({
 
     const result = await api.generateReport(
       config.documentId,
-      config.comparisonDocumentIds
+      config.comparisonDocumentIds,
+      config.sessionId || null
     );
 
     const newReport = adaptSavedReport(result);

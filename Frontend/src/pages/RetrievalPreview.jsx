@@ -2,13 +2,11 @@ import React, { useState } from "react";
 import {
   Search,
   Database,
-  FileText,
   Bookmark,
   Sparkles,
   Layers,
   RefreshCw,
-  X,
-  ShieldCheck
+  X
 } from "lucide-react";
 import Button from "../components/ui/Button";
 import Badge from "../components/ui/Badge";

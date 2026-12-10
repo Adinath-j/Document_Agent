@@ -40,15 +40,19 @@ export default function KnowledgeBase({
 
   useEffect(() => {
     let cancelled = false;
-    let timer;
+    let timer = null;
 
     async function loadDocuments() {
       try {
         const result = await api.listDocuments();
 
         if (!cancelled) {
-          setDocuments(result);
+          const list = Array.isArray(result) ? result : [];
+          setDocuments(list);
           setError("");
+          if (list.some((d) => ["Queued", "Processing"].includes(d.status))) {
+            timer = setTimeout(loadDocuments, 5000);
+          }
         }
       } catch (err) {
         if (!cancelled) {
@@ -59,7 +63,6 @@ export default function KnowledgeBase({
       } finally {
         if (!cancelled) {
           setLoading(false);
-          timer = setTimeout(loadDocuments, 5000);
         }
       }
     }
@@ -68,26 +71,19 @@ export default function KnowledgeBase({
 
     return () => {
       cancelled = true;
-      clearTimeout(timer);
+      if (timer) clearTimeout(timer);
     };
   }, [refreshKey]);
 
-  const indexedDocuments = documents.filter(
-    doc => doc.indexed
-  );
-
-  const totalChunks = indexedDocuments.reduce(
-    (sum, doc) => sum + (Number(doc.chunkCount) || 0),
-    0
-  );
-
-  const processingCount = documents.filter(
-    doc => ["Queued", "Processing"].includes(doc.status)
-  ).length;
-
-  const failedCount = documents.filter(
-    doc => doc.status === "Error"
-  ).length;
+  const { indexedDocuments, totalChunks, processingCount, failedCount } = useMemo(() => {
+    const indexed = documents.filter((doc) => doc.indexed);
+    return {
+      indexedDocuments: indexed,
+      totalChunks: indexed.reduce((sum, doc) => sum + (Number(doc.chunksCount ?? doc.chunkCount) || 0), 0),
+      processingCount: documents.filter((doc) => ["Queued", "Processing"].includes(doc.status)).length,
+      failedCount: documents.filter((doc) => doc.status === "Error").length
+    };
+  }, [documents]);
 
   const filteredDocuments = useMemo(() => {
     const search = query.toLowerCase().trim();

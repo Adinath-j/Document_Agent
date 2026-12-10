@@ -30,9 +30,32 @@ export default function ComparisonPanel({ documents = [], session = null, setPag
     // Default to the active session's filings, but allow any indexed filing so
     // cross-company comparisons are possible when a session holds only one company.
     const defaults = sessionDocuments.length >= 2 ? sessionDocuments : indexedDocuments;
-    setSelectedIds(defaults.slice(0, 4).map((doc) => doc.id));
+    const nextIds = defaults.slice(0, 4).map((doc) => doc.id);
+    setSelectedIds(nextIds);
     setResult(null);
     setError(null);
+
+    if (nextIds.length >= 2) {
+      let cancelled = false;
+      setIsLoading(true);
+      api
+        .compareCompanies({ document_ids: nextIds })
+        .then((response) => {
+          if (!cancelled) setResult(response);
+        })
+        .catch((err) => {
+          if (!cancelled) {
+            setResult(null);
+            setError(err?.message || "The Comparison Agent could not complete this comparison.");
+          }
+        })
+        .finally(() => {
+          if (!cancelled) setIsLoading(false);
+        });
+      return () => {
+        cancelled = true;
+      };
+    }
   }, [session?.id, sessionDocuments, indexedDocuments]);
 
   function toggleDocument(docId) {
@@ -185,10 +208,14 @@ export default function ComparisonPanel({ documents = [], session = null, setPag
                           <td>
                             {metric?.page_number ? (
                               <span className="text-teal">p. {metric.page_number}</span>
+                            ) : metric?.display_value && metric?.is_calculated ? (
+                              <span className="text-muted">Calculated</span>
                             ) : (
-                              <span className="text-muted">—</span>
+                              <span className="text-muted">Unavailable</span>
                             )}
-                            {metric?.is_calculated && <span className="text-muted"> (calc)</span>}
+                            {metric?.page_number && metric?.is_calculated && (
+                              <span className="text-muted"> (calc)</span>
+                            )}
                           </td>
                         </tr>
                       );

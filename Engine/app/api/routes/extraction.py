@@ -21,9 +21,17 @@ def get_extracted_financials(
     )
 
     if not results:
-        raise HTTPException(
-            status_code=404,
-            detail="No extracted financial metrics found for this document."
-        )
+        return {
+            "document_id": document["document_id"],
+            "filename": document.get("filename", ""),
+            "company_name": (document.get("metadata") or {}).get("company_name", ""),
+            "total_metrics": 0,
+            "metrics": {},
+            "income_statement": {},
+            "balance_sheet": {},
+            "cash_flow": {},
+            "ratios": {},
+            "status": "PENDING",
+        }
 
     return results
